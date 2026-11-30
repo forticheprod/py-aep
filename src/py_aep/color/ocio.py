@@ -12,6 +12,7 @@ AE's bundled `ACES 1.2` (353)), so no OCIO runtime dependency is needed.
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 from fnmatch import fnmatchcase
@@ -131,12 +132,14 @@ def resolve_ocio_config(config: str) -> Path | None:
     """
     if not config:
         return None
+    # `os.path` checks return False for an unreachable network share, where
+    # `Path.is_file` can raise.
     direct = Path(config)
-    if direct.is_file():
+    if os.path.isfile(direct):
         return direct
     for root in _builtin_config_roots():
         config_dir = root / config
-        if config_dir.is_dir():
+        if os.path.isdir(config_dir):
             ocio_files = sorted(config_dir.glob("*.ocio"))
             if ocio_files:
                 return ocio_files[0]
