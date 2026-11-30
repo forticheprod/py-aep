@@ -603,9 +603,9 @@ class TestRoundtripMediaColorSpace:
         after = source._ocsp_utf8()
         assert after is not None and after.value == original
 
-    def test_unresolvable_config_raises(self) -> None:
+    def test_unresolvable_config_raises(self, tmp_path: Path) -> None:
         project = parse_aep(SAMPLES_DIR / "cms_acescg_colorspace.aep").project
-        project.ocio_configuration_file = r"\\nope\missing\nowhere.ocio"
+        project.ocio_configuration_file = tmp_path / "missing.ocio"
         with pytest.raises(ValueError, match="Cannot resolve"):
             self._first_source(project).media_color_space = "ACES - ACEScg"
 

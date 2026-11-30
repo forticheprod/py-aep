@@ -6,7 +6,12 @@ backend): samples/assets/config.ocio -> 22, AE's bundled ACES 1.2 -> 353.
 
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from py_aep.color.ocio import (
     list_config_color_spaces,
@@ -51,3 +56,21 @@ class TestResolveOcioConfig:
 
     def test_unknown_name_returns_none(self) -> None:
         assert resolve_ocio_config("Not A Real Config Name") is None
+
+    def test_unreachable_share_returns_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Windows can fail a lookup on an unreachable share with WinError 64,
+        # which `Path.is_file` does not swallow.
+        config = str(tmp_path / "share" / "config.ocio")
+        real_stat = os.stat
+
+        def stat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
+            if os.fspath(path) == config:
+                raise OSError(
+                    errno.EIO, "The specified network name is no longer available"
+                )
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat)
+        assert resolve_ocio_config(config) is None
