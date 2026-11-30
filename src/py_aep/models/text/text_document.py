@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 from ...ae_version import requires_version
 from ...binary.chunk import ListChunk
 from ...cos import cos_get, get_cos_template, serialize
+from ...cos.descriptors import _extract
 from ...enums import (
     AutoKernType,
     BaselineDirection,
@@ -140,6 +141,21 @@ def _apply_box_conversion(meta: dict[str, Any]) -> None:
     eleven["4"] = -2
     eleven["18"] = -2.0
     _numeric_sort(meta)
+
+
+class _JustificationField(DocumentWideCosField[ParagraphJustification]):
+    """The document's justification, `MULTIPLE_JUSTIFICATIONS` when its
+    paragraphs differ, as AE 2026 reports it."""
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        if obj is not None and obj._para_style is not None:
+            values = {
+                _extract(style, self.key, self.transform, self.default)
+                for _, _, style in _para_run_spans(obj)
+            }
+            if len(values) > 1:
+                return ParagraphJustification.MULTIPLE_JUSTIFICATIONS
+        return super().__get__(obj, objtype)
 
 
 class TextDocument:
@@ -347,13 +363,19 @@ class TextDocument:
 
     # -- Paragraph-style CosField descriptors (_para_style dict) -----------
 
-    justification = DocumentWideCosField.enum(
+    justification = _JustificationField.enum(
         ParagraphJustification,
         "_para_style",
         "0",
-        default=None,
+        default=ParagraphJustification.LEFT_JUSTIFY,
     )
-    """The paragraph justification for the Text layer. Read / Write."""
+    """The paragraph justification for the Text layer. Read / Write.
+
+    Text layers with mixed justification values will be read as
+    `ParagraphJustification.MULTIPLE_JUSTIFICATIONS`. Setting a TextDocument
+    to use `ParagraphJustification.MULTIPLE_JUSTIFICATIONS` will result in
+    `ParagraphJustification.CENTER_JUSTIFY` instead.
+    """
 
     first_line_indent = DocumentWideCosField.float(
         "_para_style", "1", default=0.0, validate=validate_number
@@ -877,17 +899,10 @@ class TextDocument:
             return None
         return baseline == FontBaselineOption.FONT_FAUXED_SUBSCRIPT
 
-    @property
-    def composer_engine(self) -> ComposerEngine | None:
-        """The Text layer's composer engine type. Read-only."""
-        engine_info = cos_get(self._cos_data, "1", "4")
-        if isinstance(engine_info, dict):
-            engine_name = engine_info.get("3")
-            if engine_name == "DVA":
-                return ComposerEngine.LATIN_CJK_ENGINE
-            if engine_name == "Universal":
-                return ComposerEngine.UNIVERSAL_TYPE_ENGINE
-        return None
+    composer_engine = DocumentWideCosField.enum(
+        ComposerEngine, "_para_style", "35", read_only=True
+    )
+    """The Text layer's composer engine type. Read-only."""
 
     @property
     def kerning(self) -> int:
