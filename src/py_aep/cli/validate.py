@@ -257,6 +257,9 @@ def compare_values(expected: Any, parsed: Any, tolerance: float = 0.001) -> bool
         return False
     if isinstance(expected, bool) and isinstance(parsed, bool):
         return expected == parsed
+    if isinstance(expected, int) and isinstance(parsed, int):
+        # Enum codes sit a few apart, such as 6412 and 6417.
+        return expected == parsed
     if isinstance(expected, (int, float)) and isinstance(parsed, (int, float)):
         return math.isclose(expected, parsed, rel_tol=tolerance, abs_tol=tolerance)
     if isinstance(expected, str) and isinstance(parsed, str):
