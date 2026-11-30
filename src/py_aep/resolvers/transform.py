@@ -37,6 +37,10 @@ if TYPE_CHECKING:
 _DEG2RAD = math.pi / 180.0
 _RAD2DEG = 180.0 / math.pi
 _EPSILON = 1e-10
+# The cos(Y) below which AE reads an orientation as gimbal locked, X at 0 and
+# the whole turn on Z. Measured on AE 2026, it flips between 9.987e-6 and
+# 1.012e-5 at both poles.
+_GIMBAL_LOCK = 1e-5
 
 
 class Mat4:
@@ -800,7 +804,7 @@ def _euler_xyz(
     # on almost every frame without ever reaching it.
     cos_beta = math.hypot(r00, r01)
 
-    if abs(cos_beta) > _EPSILON:
+    if cos_beta >= _GIMBAL_LOCK:
         # Normal case: no gimbal lock.
         rx_deg = math.atan2(-r12, r22) * _RAD2DEG
         ry_deg = beta * _RAD2DEG
