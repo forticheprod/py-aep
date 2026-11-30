@@ -1710,11 +1710,12 @@ class Property(PropertyBase):
                 r, g, b, a = value
                 value = [to_f4(c) * 255.0 for c in (a, r, g, b)]
         # 1. Reverse percent (0-100 -> 0-1 fraction)
+        #    AE 2026 stores the percent times 0.01, 70 as 0.7000000000000001.
         if self.match_name in _PERCENT_MATCH_NAMES:
             if isinstance(value, (int, float)):
-                value = value / 100.0
+                value = value * 0.01
             elif isinstance(value, list):
-                value = [v / 100.0 for v in value]
+                value = [v * 0.01 for v in value]
         return value
 
     def _write_cdat(self, value: Any) -> None:
