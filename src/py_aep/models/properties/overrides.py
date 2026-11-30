@@ -248,6 +248,19 @@ _CANVARY_OVERRIDES: dict[str, bool] = {
 # can_set_expression overrides
 # ---------------------------------------------------------------------------
 
+# Text path options. AE 2026 reports them hidden while the text layer has no
+# path, refusing a value, a key or an expression, and drops them back to
+# their defaults when the path is set to none or its mask is deleted.
+_TEXT_PATH_OPTIONS: frozenset[str] = frozenset(
+    {
+        "ADBE Text Reverse Path",
+        "ADBE Text Perpendicular To Path",
+        "ADBE Text Force Align Path",
+        "ADBE Text First Margin",
+        "ADBE Text Last Margin",
+    }
+)
+
 # Match names where canSetExpression is always False regardless of context.
 _CANSETEXPR_FALSE_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -263,12 +276,6 @@ _CANSETEXPR_FALSE_OVERRIDES: frozenset[str] = frozenset(
         # Puppet pin
         "ADBE FreePin3 PosPin Scale",
         "ADBE FreePin3 PosPin Rotation",
-        # Text on path
-        "ADBE Text Reverse Path",
-        "ADBE Text Perpendicular To Path",
-        "ADBE Text Force Align Path",
-        "ADBE Text First Margin",
-        "ADBE Text Last Margin",
         # Text range-selector bounds (can keyframe but not expression);
         # the Units/Based On/Shape/Randomize props are already covered by
         # their can_vary_over_time=False.

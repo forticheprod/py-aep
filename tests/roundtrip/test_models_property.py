@@ -3580,6 +3580,34 @@ class TestPlaceholderBoundsValueSetter:
         li = found["ADBE Light Intensity"]
         assert (li.has_min, li.has_max) == (False, False)
 
+    @staticmethod
+    def _first(sample: Path, match_name: str) -> Property:
+        for comp in parse_aep(sample).project.compositions:
+            for layer in comp.layers:
+                prop = _find_descendant(layer, match_name)
+                if prop is not None:
+                    return prop
+        raise AssertionError(match_name)
+
+    @pytest.mark.parametrize(
+        ("sample", "match_name"),
+        [
+            (SAMPLES_DIR / "gradient.aep", "ADBE Vector Rect Size"),
+            (LAYER_SAMPLES_DIR / "shape_source_rect.aep", "ADBE Vector Ellipse Size"),
+            (SAMPLES_DIR.parent / "view" / "draft3d_false.aep", "ADBE Camera Aperture"),
+        ],
+    )
+    def test_stored_max_is_not_a_bound(self, sample: Path, match_name: str) -> None:
+        # The file stores a max of 32000 or 0, AE 2026 reports none.
+        prop = self._first(sample, match_name)
+        assert (prop.has_min, prop.min_value, prop.has_max) == (True, 0, False)
+
+    def test_size_above_stored_max(self) -> None:
+        # AE 2026 accepts a Size above the stored 32000.
+        size = self._first(SAMPLES_DIR / "gradient.aep", "ADBE Vector Rect Size")
+        size.value = [40000.0, 100.0]
+        assert size.value == pytest.approx([40000.0, 100.0])
+
 
 class TestIsInterpolationTypeValid:
     """Truth table probed against AE 2026 (2026-07-14 probe run): every type

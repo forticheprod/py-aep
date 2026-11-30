@@ -41,6 +41,7 @@ from py_aep.models.properties.overrides import (
     _PARAMETRIC_MESH_CHECKBOX_STREAMS,
     _PARAMETRIC_MESH_GROUP_TYPE,
     _PARAMETRIC_MESH_NO_EXPRESSION,
+    _TEXT_PATH_OPTIONS,
 )
 
 if TYPE_CHECKING:
@@ -122,6 +123,9 @@ def resolve_can_set_expression(prop: Property) -> bool:
         and not prop._is_live()
     ):
         return False
+
+    if mn in _TEXT_PATH_OPTIONS:
+        return not prop._is_pathless_text_option()
 
     pvt = prop.property_value_type
     if pvt in _PVT_ALWAYS_TRUE:

@@ -5,13 +5,10 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, cast
 
-from ...binary.bin_utils import FLOAT32_MAX, to_f4
+from ...binary.bin_utils import to_f4
 from ...binary.ldat_chunks import ShapePoint
 from ...binary.misc_chunks import ShphChunk, TensionItem
-from ...resolvers.roto_bezier import (
-    DEFAULT_TENSION,
-    roto_bezier_tangents,
-)
+from ...resolvers.roto_bezier import _f4, roto_bezier_points, to_absolute
 from ..descriptors import ChunkField
 from ..validators import (
     validate_bool,
@@ -21,6 +18,8 @@ from ..validators import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from ...binary.misc_chunks import FeatherPointItem, OmtnChunk
     from ..layers.av_layer import AVLayer
     from ..layers.layer import Layer
@@ -28,26 +27,60 @@ if TYPE_CHECKING:
     from .property import Property
 
 
-def _f4(value: float) -> float:
-    """`value` rounded to float32, an overflow giving an infinity."""
-    if abs(value) > FLOAT32_MAX:
-        return math.copysign(math.inf, value)
-    return to_f4(value)
-
-
 def _fixed_point(coordinate: float) -> float:
     """A float32 path coordinate as ExtendScript reports it.
 
     After Effects converts it to 16.16 fixed point in float32, as
-    `coordinate * 65536` plus a half, truncated. From 128 px up the sum
-    cannot hold the half and rounds to even, so an odd count of 1 / 65536
-    comes back as the even one above. On AE 2026 255.22999573 reads
-    255.23001099. A coordinate too large for 16.16 is left as it is.
+    `coordinate * 65536` plus a half away from zero, truncated. From 128 px
+    either side of zero the sum cannot hold the half and rounds to even, so
+    an odd count of 1 / 65536 comes back as the even one farther from zero.
+    On AE 2026 255.22999573 reads 255.23001099. A coordinate too large for
+    16.16 is left as it is.
     """
     if not abs(coordinate) < 32768.0:
         return coordinate
     half = -0.5 if coordinate < 0.0 else 0.5
     return int(to_f4(coordinate * 65536.0 + half)) / 65536.0
+
+
+def _snap(coordinate: float) -> float:
+    """`coordinate` on the 1 / 65536 px grid, a half step away from zero.
+
+    After Effects snaps each vertex and handle point of a path it is given
+    this way, in double precision, before it stores the path. On AE 2026
+    10 + 2^-17 stores as 10 + 2^-16 and -2^-17 as -2^-16.
+    """
+    steps = math.floor(abs(coordinate) * 65536.0 + 0.5)
+    return math.copysign(steps / 65536.0, coordinate)
+
+
+def _snap_geometry(
+    vertices: list[list[float]],
+    in_tangents: list[list[float]],
+    out_tangents: list[list[float]],
+) -> tuple[list[list[float]], list[list[float]], list[list[float]]]:
+    """The path with every vertex and handle point snapped (`_snap`), its
+    tangents relative to the snapped vertices."""
+    verts: list[list[float]] = []
+    ins: list[list[float]] = []
+    outs: list[list[float]] = []
+    for (vx, vy), (ix, iy), (ox, oy) in zip(vertices, in_tangents, out_tangents):
+        sx, sy = _snap(vx), _snap(vy)
+        verts.append([sx, sy])
+        ins.append([_snap(vx + ix) - sx, _snap(vy + iy) - sy])
+        outs.append([_snap(vx + ox) - sx, _snap(vy + oy) - sy])
+    return verts, ins, outs
+
+
+def _tangents(points: list[list[float]], offset: int) -> list[list[float]]:
+    """Each vertex's handle relative to it: the incoming one for `offset`
+    -1, the outgoing one for +1 (a handle point sits beside its vertex)."""
+    result: list[list[float]] = []
+    for i in range(0, len(points), 3):
+        v = points[i]
+        t = points[(i + offset) % len(points)]
+        result.append([t[0] - v[0], t[1] - v[1]])
+    return result
 
 
 def _interp_transform(raw: int) -> int:
@@ -216,6 +249,9 @@ class Shape:
         # A shape built here owns its points, so a different vertex count
         # can rebuild them; a parsed one shares them with its file chunks.
         self._detached = True
+        # AE reports a path on its 1 / 65536 grid once it is stored, a new
+        # one reads back the coordinates it was given. `None` once stored.
+        self._given: tuple[list[list[float]], ...] | None = ([], [], [])
         self.feather_points = feather_points if feather_points is not None else []
         """List of variable-width mask feather points."""
 
@@ -257,6 +293,13 @@ class Shape:
                 f"this path has {len(self._points) // 3} vertices; to change "
                 "the vertex count assign a new Shape to the property"
             )
+        given = (
+            [[float(x), float(y)] for x, y in vertices],
+            [[float(x), float(y)] for x, y in in_tangents],
+            [[float(x), float(y)] for x, y in out_tangents],
+        )
+        # The points are stored on the grid, as AE stores a path it is given.
+        vertices, in_tangents, out_tangents = _snap_geometry(*given)
         mask_size = self._comp_size if self._is_mask else None
         sx, sy = mask_size if mask_size is not None else (1.0, 1.0)
         verts = [[x / sx, y / sy] for x, y in vertices]
@@ -269,6 +312,8 @@ class Shape:
         for pt in ins + outs:
             # A vertex plus its tangent can overflow even when both fit.
             validate_f4_point(pt)
+        if self._given is not None:
+            self._given = given
         if 3 * count != len(self._points):
             self._points[:] = [ShapePoint() for _ in range(3 * count)]
         if not count:
@@ -316,6 +361,7 @@ class Shape:
         obj._mask_path = _mask_path
         obj._tensions = None
         obj._detached = False
+        obj._given = None
         obj.feather_points = feather_points if feather_points is not None else []
         return obj
 
@@ -331,28 +377,50 @@ class Shape:
             and cast("MaskPropertyGroup", mask).roto_bezier
         )
 
-    def _roto_tangents(self) -> tuple[list[list[float]], list[list[float]]] | None:
-        """The tangents AE draws the path with when its mask is RotoBezier
-        (`resolvers.roto_bezier`), or `None` for any other shape."""
-        if not self._is_roto_bezier():
-            return None
-        prop = cast("Property", self._mask_path)
-        width, height = cast("AVLayer", prop._containing_layer)._mask_scale
-        vertices = self.vertices
+    def _drawn_points(self) -> list[list[float]]:
+        """Every point of a RotoBezier mask path as ExtendScript reports it,
+        with the handles AE draws from the vertices and the tensions
+        (`resolvers.roto_bezier`)."""
         tensions = self._tensions
-        if tensions is None or len(tensions) != len(vertices):
-            tensions = self._own_tensions()
-            if len(tensions) != len(vertices):
-                tensions = [DEFAULT_TENSION] * len(vertices)
-        return roto_bezier_tangents(
-            vertices,
-            self._stored_tangents(-1),
-            self._stored_tangents(1),
-            self.closed,
+        if tensions is None:
+            tensions = [_f4(t) for t in self._own_tensions()]
+        box, points = roto_bezier_points(
+            *self._stored_geometry(),
             tensions,
-            prop._tdb4.pixel_aspect / width,
-            1.0 / height,
+            cast("Property", self._mask_path)._tdb4.pixel_aspect,
+            not self.closed,
         )
+        return self._report(box, points)
+
+    def _stored_geometry(
+        self,
+    ) -> tuple[tuple[float, float, float, float], list[tuple[float, float]]]:
+        """The stored box and the points relative to it."""
+        shph = cast("ShphChunk", self._shph)
+        box = (
+            shph.top_left_x,
+            shph.top_left_y,
+            shph.bottom_right_x,
+            shph.bottom_right_y,
+        )
+        return box, [(pt.x, pt.y) for pt in cast("list[ShapePoint]", self._points)]
+
+    def _report(
+        self, box: Sequence[float], points: Sequence[Sequence[float]]
+    ) -> list[list[float]]:
+        """Box-relative points in pixels, as ExtendScript reports them.
+
+        After Effects scales the box to the layer and places each point in
+        it in float32, `left + point * (right - left)` with each product and
+        sum rounded, then reports the coordinate as 16.16 fixed point.
+        Matches every path AE exported for the samples, digit for digit.
+        """
+        mask_size = self._comp_size if self._is_mask else None
+        width, height = mask_size if mask_size is not None else (1.0, 1.0)
+        return [
+            [_fixed_point(x), _fixed_point(y)]
+            for x, y in to_absolute(box, points, (0.0, 0.0, width, height))
+        ]
 
     def _own_tensions(self) -> list[float]:
         """The tensions stored with this shape value (the `omtn` chunk)."""
@@ -379,29 +447,13 @@ class Shape:
             return None
         return cast("AVLayer", self._layer)._mask_scale
 
-    def _absolute_points(self) -> list[list[float]]:
-        """Every stored point in pixels, as ExtendScript reports it.
-
-        After Effects scales the box to the layer and places each point in
-        it in float32, `left + point * (right - left)` with each product and
-        sum rounded, then reports the coordinate as 16.16 fixed point.
-        Matches every path AE exported for the samples, digit for digit.
-        """
-        shph = self._shph
-        assert shph is not None and self._points is not None
-        mask_size = self._comp_size if self._is_mask else None
-        width, height = mask_size if mask_size is not None else (1.0, 1.0)
-        left = _f4(shph.top_left_x * width)
-        top = _f4(shph.top_left_y * height)
-        span_x = _f4(_f4(width * shph.bottom_right_x) - left)
-        span_y = _f4(_f4(height * shph.bottom_right_y) - top)
-        return [
-            [
-                _fixed_point(_f4(_f4(span_x * pt.x) + left)),
-                _fixed_point(_f4(_f4(span_y * pt.y) + top)),
-            ]
-            for pt in self._points
-        ]
+    def _stored_vertices(self) -> list[list[float]]:
+        """The stored vertices in pixels. A shape built with `Shape()` reads
+        back the ones it was given."""
+        if self._given is not None:
+            return [list(v) for v in self._given[0]]
+        box, points = self._stored_geometry()
+        return self._report(box, points[::3])
 
     def _normalize_point(self, x: float, y: float) -> tuple[float, float]:
         """Convert absolute coordinates back to normalized [0,1]."""
@@ -425,12 +477,15 @@ class Shape:
         (its tangents then reset to `[0, 0]`); one read from a project keeps
         its vertex count, so assign a new `Shape` to the property instead.
 
-        Coordinates read back as After Effects reports them, in steps of
-        1 / 65536 of a pixel.
+        A path read from a project reports its coordinates as After Effects
+        does, in steps of 1 / 65536 of a pixel. A shape built with `Shape()`
+        reports the ones it was given.
         """
         if self._points is None or self._shph is None:
             return []
-        return self._absolute_points()[::3]
+        if self._is_roto_bezier():
+            return self._drawn_points()[::3]
+        return self._stored_vertices()
 
     @vertices.setter
     def vertices(self, value: list[list[float]]) -> None:
@@ -462,8 +517,11 @@ class Shape:
         If the shape is in a roto_bezier mask, all tangent values are ignored and the
         tangents are automatically calculated.
         """
-        roto = self._roto_tangents()
-        return roto[0] if roto is not None else self._stored_tangents(-1)
+        if self._points is None or self._shph is None:
+            return []
+        if self._is_roto_bezier():
+            return _tangents(self._drawn_points(), -1)
+        return self._stored_tangents(-1)
 
     @in_tangents.setter
     def in_tangents(self, value: list[list[float]]) -> None:
@@ -471,21 +529,18 @@ class Shape:
             return
         if not isinstance(value, (list, tuple)):
             raise ValueError("in_tangents must be a list of [x,y] pairs")
-        self._write_geometry(self.vertices, list(value), self._stored_tangents(1))
+        self._write_geometry(
+            self._stored_vertices(), list(value), self._stored_tangents(1)
+        )
 
     def _stored_tangents(self, offset: int) -> list[list[float]]:
         """The stored handles (which a RotoBezier mask ignores): the
-        incoming ones for `offset` -1, the outgoing ones for +1 (each handle
-        point sits beside its vertex in `_points`)."""
+        incoming ones for `offset` -1, the outgoing ones for +1."""
         if self._points is None or self._shph is None:
             return []
-        points = self._absolute_points()
-        result: list[list[float]] = []
-        for i in range(0, len(points), 3):
-            v = points[i]
-            t = points[(i + offset) % len(points)]
-            result.append([t[0] - v[0], t[1] - v[1]])
-        return result
+        if self._given is not None:
+            return [list(t) for t in self._given[1 if offset < 0 else 2]]
+        return _tangents(self._report(*self._stored_geometry()), offset)
 
     @property
     def out_tangents(self) -> list[list[float]]:
@@ -500,8 +555,11 @@ class Shape:
         If the shape is in a roto_bezier mask, all tangent values are ignored and the
         tangents are automatically calculated.
         """
-        roto = self._roto_tangents()
-        return roto[1] if roto is not None else self._stored_tangents(1)
+        if self._points is None or self._shph is None:
+            return []
+        if self._is_roto_bezier():
+            return _tangents(self._drawn_points(), 1)
+        return self._stored_tangents(1)
 
     @out_tangents.setter
     def out_tangents(self, value: list[list[float]]) -> None:
@@ -509,7 +567,9 @@ class Shape:
             return
         if not isinstance(value, (list, tuple)):
             raise ValueError("out_tangents must be a list of [x,y] pairs")
-        self._write_geometry(self.vertices, self._stored_tangents(-1), list(value))
+        self._write_geometry(
+            self._stored_vertices(), self._stored_tangents(-1), list(value)
+        )
 
     @property
     def closed(self) -> bool:

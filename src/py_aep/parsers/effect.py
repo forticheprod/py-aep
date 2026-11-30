@@ -20,6 +20,7 @@ from ..binary.utils import (
     index_by_identity,
 )
 from ..data.effect_param_tdb4 import EFFECT_PARAM_TDB4
+from ..data.match_names import MATCH_NAME_TO_AUTO_NAME
 from ..enums import (
     PropertyControlType,
     PropertyType,
@@ -176,6 +177,8 @@ def _apply_param_def_metadata(
     nb_options = param_def.get("nb_options")
     if nb_options is not None:
         prop.nb_options = nb_options
+    if param_def.get("default_layer_is_owner"):
+        prop._default_layer_is_owner = True
     # Direct write: the public setter has user-write semantics (validation
     # plus pdnm/pard chunk rewrites).
     property_parameters = param_def.get("property_parameters")
@@ -360,7 +363,11 @@ def _synthesize_effect_property(
 
     if pvt == PropertyValueType.NO_VALUE:
         raw_display = param_def.get("name")
-        display = raw_display if isinstance(raw_display, str) else ""
+        display = (
+            raw_display
+            if isinstance(raw_display, str) and raw_display
+            else MATCH_NAME_TO_AUTO_NAME.get(match_name, "")
+        )
         return PropertyGroup._new(
             match_name,
             display,
@@ -799,6 +806,7 @@ def _extract_two_d(body: Any, result: dict[str, Any]) -> None:
 def _extract_layer(body: Any, result: dict[str, Any]) -> None:
     result["property_value_type"] = PropertyValueType.LAYER_INDEX
     result["default_value"] = 0
+    result["default_layer_is_owner"] = body.default == -1
 
 
 @_pard_extractor(PropertyControlType.MASK)

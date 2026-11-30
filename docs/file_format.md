@@ -4052,11 +4052,18 @@ AE-generated samples), holding the slider range rather than the valid range
 | `ADBE Index of Refraction` | 1.0 / 2.0 |
 | `ADBE Plane Subdivision` | 2.0 / 256.0 |
 | `ADBE Camera Split Blur Level`, `ADBE Vector Rect Size` | -32000.0 / 32000.0 |
-| `ADBE Position_0`/`_1`/`_2`, `ADBE Scale`, `ADBE Time Remapping`, camera focus distance | 0.0 / 0.0 - a placeholder: ExtendScript reports no bounds for these. |
+| `ADBE Position_0`/`_1`/`_2`, `ADBE Scale`, `ADBE Time Remapping`, camera focus distance | 0.0 / 0.0: no bound on that side in ExtendScript, or a minimum of 0. |
 
 AE expects the pair on exactly the streams it writes it for; dropping it
-from `ADBE Scale` makes AE refuse the file. When a writer creates such a
-stream it must write the pair (0.0 / 0.0 where AE has no bounds).
+from `ADBE Scale` makes AE refuse the file, and so does a stored text First
+or Last Margin or stroke dash Offset without it (AE 2026). When a writer
+creates such a stream it must write the pair. AE 2026 writes the stream's
+own minimum and maximum, 0 for a side it does not bound (Opacity 0 / 100,
+Camera Blur Level 0 / 0), or a UI range of its own on 58 streams (text
+Tracking Amount, Line Spacing and margins -32000 / 32000, stroke dashes and
+Repeater Copies 0 / 100, Bevel Depth 0 / 10). It writes none on angle
+streams (text animator Rotations, Hues and Skew Axis, Light Cone Angle) or
+on the Zigzag and Roughen Points menus.
 
 ### `tdli`
 
@@ -4298,7 +4305,9 @@ angles.
 
 The two copies of the angles (the little-endian `cdat` or keyframe item
 value block, and the big-endian `otda`) hold the same numbers in every
-sample; write both. A camera's Orientation that was never modified can
+sample; write both. AE 2026 reads a static stream from the `otda`: a file
+whose `cdat` alone holds new angles reads the old ones. AE stores each angle
+wrapped into [0, 360). A camera's Orientation that was never modified can
 also appear as a bare [`LIST:tdbs`](#listtdbs) with dims 3 and no
 `LIST:otst` around it; giving it a keyframe wraps it in `LIST:otst`
 (measured on AE 2026).
@@ -4485,9 +4494,10 @@ float32:
 3. The reported x is trunc(x * 65536 + 0.5) / 65536, the sum again in
    float32 (- 0.5 for a negative x).
 
-Every reported coordinate is therefore a multiple of 1/65536. From 128 px up
-the float32 sum of step 3 cannot hold the half and rounds to even, so an odd
-multiple comes back as the even one above it: a control point stored at
+Every reported coordinate is therefore a multiple of 1/65536. From 128 px
+either side of zero the float32 sum of step 3 cannot hold the half and rounds
+to even, so an odd multiple comes back as the even one farther from zero: a
+control point stored at
 255.22999573 reads 255.23001099. A tangent is the difference of two reported
 points. This reproduces all three arrays of every path in the sample exports
 (the 72 non-RotoBezier paths of files with a same-named JSON) to the 15

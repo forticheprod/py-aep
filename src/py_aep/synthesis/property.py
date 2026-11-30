@@ -44,9 +44,9 @@ class PropSpec(NamedTuple):
     for bulk-generated specs (e.g. the text-animator pool) to keep
     their units self-contained."""
     bound_chunks: bool | None = None
-    """Whether AE writes `tdum`/`tduM` placeholder bound chunks for this
-    property when materialized. `None` derives it from `min_value` /
-    `max_value` (bounded, non-integer, non-color, non-spatial)."""
+    """Whether AE writes `tdum`/`tduM` bound chunks for this property when
+    materialized. `None` derives it from `min_value` / `max_value`
+    (bounded, non-integer, non-color, non-spatial), `False` writes none."""
     chunk_bounds_are_hints: bool = False
     """Whether this property's binary `tdum`/`tduM` chunks hold UI slider
     hints rather than real bounds (mesh option streams store 0/100
@@ -106,12 +106,16 @@ def _spec(
     **kwargs: Any,
 ) -> PropSpec:
     """Build a `PropSpec`, deriving `dimensions`/`is_spatial`/`color` from
-    `pvt` via `_PVT_KIND` unless given explicitly."""
+    `pvt` via `_PVT_KIND` unless given explicitly, and
+    `chunk_bounds_are_hints` from `hint_bounds`."""
     if pvt in _PVT_KIND:
         dimensions, is_spatial, color = _PVT_KIND[pvt]
         kwargs.setdefault("dimensions", dimensions)
         kwargs.setdefault("is_spatial", is_spatial)
         kwargs.setdefault("color", color)
+    if kwargs.get("hint_bounds") is not None:
+        # Chunks that AE fills with slider hints hold no bounds.
+        kwargs.setdefault("chunk_bounds_are_hints", True)
     return PropSpec(match_name, auto_name, value, pvt, **kwargs)
 
 
@@ -279,6 +283,7 @@ _MATERIAL_SPECS: list[PropSpec] = [
         max_value=5,
         has_time_base=True,
         value_hint_type=0xFFFF,
+        hint_bounds=(1.0, 2.0),
     ),
 ]
 
@@ -313,6 +318,7 @@ _EXTRUSION_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=0,
         max_value=100,
+        hint_bounds=(0.0, 10.0),
     ),
     _spec(
         "ADBE Hole Bevel Depth",
@@ -329,6 +335,7 @@ _EXTRUSION_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=0,
         max_value=10000,
+        hint_bounds=(0.0, 1000.0),
     ),
 ]
 
@@ -536,6 +543,7 @@ _LIGHT_SPECS: list[PropSpec | GroupSpec] = [
         PropertyValueType.OneD,
         min_value=0,
         max_value=180,
+        bound_chunks=False,
     ),
     _spec(
         "ADBE Light Cone Feather 2",
@@ -1209,6 +1217,7 @@ _CAMERA_SPECS: list[PropSpec] = [
         0.0,
         PropertyValueType.OneD,
         min_value=0,
+        chunk_bounds_are_hints=True,
     ),
     _spec(
         "ADBE Camera Aperture",
@@ -1219,6 +1228,7 @@ _CAMERA_SPECS: list[PropSpec] = [
         25.3093363329584,
         PropertyValueType.OneD,
         min_value=0,
+        chunk_bounds_are_hints=True,
     ),
     _spec(
         "ADBE Camera Blur Level",
@@ -1226,6 +1236,7 @@ _CAMERA_SPECS: list[PropSpec] = [
         100.0,
         PropertyValueType.OneD,
         min_value=0,
+        chunk_bounds_are_hints=True,
     ),
     # Added in After Effects 2026 (major 26); AE 25 reports 13 camera
     # options, AE 26 reports 15 (probed type.json AE25 vs camera_defaults
@@ -1249,7 +1260,7 @@ _CAMERA_SPECS: list[PropSpec] = [
         PropertyValueType.TwoD,
         min_value=0,
         min_major=26,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Iris Shape",
@@ -1280,6 +1291,7 @@ _CAMERA_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=0.00999999977648,
         max_value=100,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Iris Diffraction Fringe",
@@ -1288,6 +1300,7 @@ _CAMERA_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=0,
         max_value=500,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Iris Highlight Gain",
@@ -1353,12 +1366,14 @@ _TEXT_PATH_OPTIONS_SPECS: list[PropSpec] = [
         "First Margin",
         0.0,
         PropertyValueType.OneD,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Text Last Margin",
         "Last Margin",
         0.0,
         PropertyValueType.OneD,
+        hint_bounds=(-32000.0, 32000.0),
     ),
 ]
 
@@ -1378,6 +1393,7 @@ _TEXT_MORE_OPTIONS_SPECS: list[PropSpec] = [
         "Grouping Alignment",
         [0.0, 0.0],
         PropertyValueType.TwoD,
+        hint_bounds=(-100.0, 100.0),
     ),
     _spec(
         "ADBE Text Render Order",
@@ -1435,7 +1451,7 @@ _VECTOR_STAR_SPECS: list[PropSpec] = [
         5.0,
         PropertyValueType.OneD,
         min_value=3,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Star Position",
@@ -1455,7 +1471,7 @@ _VECTOR_STAR_SPECS: list[PropSpec] = [
         50.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Star Outer Radius",
@@ -1463,23 +1479,21 @@ _VECTOR_STAR_SPECS: list[PropSpec] = [
         100.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Star Inner Roundess",
         "Inner Roundness",
         0.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Star Outer Roundess",
         "Outer Roundness",
         0.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -1564,6 +1578,7 @@ _VECTOR_GRAD_SCALE = _spec(
     [100.0, 100.0],
     PropertyValueType.TwoD,
     min_major=26,
+    hint_bounds=(-32000.0, 32000.0),
 )
 _VECTOR_GRAD_ROTATION = _spec(
     "ADBE Vector Grad Rotation",
@@ -1593,7 +1608,7 @@ _VECTOR_STROKE_WIDTH = _spec(
     2.0,
     PropertyValueType.OneD,
     min_value=0,
-    chunk_bounds_are_hints=True,
+    hint_bounds=(0.0, 100.0),
 )
 _VECTOR_STROKE_LINE_CAP = _spec(
     "ADBE Vector Stroke Line Cap",
@@ -1619,7 +1634,7 @@ _VECTOR_STROKE_MITER_LIMIT = _spec(
     4.0,
     PropertyValueType.OneD,
     min_value=1,
-    chunk_bounds_are_hints=True,
+    hint_bounds=(0.0, 100.0),
 )
 
 # Canonical children of "ADBE Vector Graphic - Fill".
@@ -1703,6 +1718,7 @@ _VECTOR_STROKE_DASHES_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Stroke Gap 1",
@@ -1710,6 +1726,7 @@ _VECTOR_STROKE_DASHES_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Stroke Dash 2",
@@ -1717,6 +1734,7 @@ _VECTOR_STROKE_DASHES_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Stroke Gap 2",
@@ -1724,6 +1742,7 @@ _VECTOR_STROKE_DASHES_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Stroke Dash 3",
@@ -1731,6 +1750,7 @@ _VECTOR_STROKE_DASHES_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Stroke Gap 3",
@@ -1738,12 +1758,14 @@ _VECTOR_STROKE_DASHES_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Stroke Offset",
         "Offset",
         0.0,
         PropertyValueType.OneD,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -1780,7 +1802,7 @@ _VECTOR_STROKE_TAPER_SPECS: list[PropSpec] = [
         0.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Taper EndWidthPx",
@@ -1788,7 +1810,7 @@ _VECTOR_STROKE_TAPER_SPECS: list[PropSpec] = [
         0.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Taper Start Width",
@@ -1813,6 +1835,7 @@ _VECTOR_STROKE_TAPER_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=-100,
         max_value=100,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Taper End Ease",
@@ -1821,6 +1844,7 @@ _VECTOR_STROKE_TAPER_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=-100,
         max_value=100,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -1849,7 +1873,7 @@ _VECTOR_STROKE_WAVE_SPECS: list[PropSpec] = [
         100.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Taper Wave Cycles",
@@ -1857,7 +1881,7 @@ _VECTOR_STROKE_WAVE_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Taper Wave Phase",
@@ -1892,6 +1916,7 @@ _VECTOR_TRANSFORM_SPECS: list[PropSpec] = [
         [100.0, 100.0],
         PropertyValueType.TwoD,
         min_value=0,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Vector Skew",
@@ -2050,6 +2075,7 @@ _VECTOR_ELLIPSE_SPECS: list[PropSpec] = [
         [100.0, 100.0],
         PropertyValueType.TwoD,
         min_value=0,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Vector Ellipse Position",
@@ -2076,6 +2102,7 @@ _VECTOR_RECT_SPECS: list[PropSpec] = [
         [100.0, 100.0],
         PropertyValueType.TwoD,
         min_value=0,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Vector Rect Position",
@@ -2089,7 +2116,7 @@ _VECTOR_RECT_SPECS: list[PropSpec] = [
         0.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -2113,6 +2140,7 @@ _VECTOR_REPEATER_TRANSFORM_SPECS: list[PropSpec] = [
         [100.0, 100.0],
         PropertyValueType.TwoD,
         min_value=0,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Vector Repeater Rotation",
@@ -2146,13 +2174,14 @@ _VECTOR_REPEATER_SPECS: list[PropSpec | GroupSpec] = [
         1.0,
         PropertyValueType.OneD,
         min_value=0,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Repeater Offset",
         "Offset",
         0.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Repeater Order",
@@ -2209,8 +2238,7 @@ _VECTOR_OFFSET_SPECS: list[PropSpec] = [
         "Amount",
         10.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Offset Line Join",
@@ -2227,7 +2255,7 @@ _VECTOR_OFFSET_SPECS: list[PropSpec] = [
         4.0,
         PropertyValueType.OneD,
         min_value=1,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Offset Copies",
@@ -2235,14 +2263,14 @@ _VECTOR_OFFSET_SPECS: list[PropSpec] = [
         1.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Offset Copy Offset",
         "Copy Offset",
         1.0,
         PropertyValueType.OneD,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -2253,7 +2281,7 @@ _VECTOR_PUCKER_BLOAT_SPECS: list[PropSpec] = [
         "Amount",
         10.0,
         PropertyValueType.OneD,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -2265,7 +2293,7 @@ _VECTOR_ROUND_CORNERS_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
 ]
 
@@ -2306,7 +2334,7 @@ _VECTOR_TWIST_SPECS: list[PropSpec] = [
         "Angle",
         10.0,
         PropertyValueType.OneD,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Twist Center",
@@ -2324,7 +2352,7 @@ _VECTOR_ROUGHEN_SPECS: list[PropSpec] = [
         10.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Roughen Detail",
@@ -2341,13 +2369,14 @@ _VECTOR_ROUGHEN_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=1,
         max_value=2,
+        bound_chunks=False,
     ),
     _spec(
         "ADBE Vector Temporal Freq",
         "Wiggles/Second",
         2.0,
         PropertyValueType.OneD,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Vector Correlation",
@@ -2388,6 +2417,7 @@ _VECTOR_WIGGLER_TRANSFORM_SPECS: list[PropSpec] = [
         "Scale",
         [0.0, 0.0],
         PropertyValueType.TwoD,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec("ADBE Vector Wiggler Rotation", "Rotation", 0.0, PropertyValueType.OneD),
 ]
@@ -2399,7 +2429,7 @@ _VECTOR_WIGGLER_SPECS: list[PropSpec | GroupSpec] = [
         "Wiggles/Second",
         2.0,
         PropertyValueType.OneD,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Vector Correlation",
@@ -2430,7 +2460,7 @@ _VECTOR_ZIGZAG_SPECS: list[PropSpec] = [
         5.0,
         PropertyValueType.OneD,
         min_value=0,
-        chunk_bounds_are_hints=True,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Vector Zigzag Detail",
@@ -2447,6 +2477,7 @@ _VECTOR_ZIGZAG_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=1,
         max_value=2,
+        bound_chunks=False,
     ),
 ]
 
@@ -2547,6 +2578,7 @@ _TEXT_RANGE_SELECTOR_SPECS: list[PropSpec | GroupSpec] = [
         PropertyValueType.OneD,
         min_value=-100,
         max_value=100,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Text Percent End",
@@ -2555,6 +2587,7 @@ _TEXT_RANGE_SELECTOR_SPECS: list[PropSpec | GroupSpec] = [
         PropertyValueType.OneD,
         min_value=-100,
         max_value=100,
+        hint_bounds=(0.0, 100.0),
     ),
     _spec(
         "ADBE Text Percent Offset",
@@ -2571,6 +2604,7 @@ _TEXT_RANGE_SELECTOR_SPECS: list[PropSpec | GroupSpec] = [
         PropertyValueType.OneD,
         min_value=-99999,
         max_value=99999,
+        hint_bounds=(0.0, 32000.0),
     ),
     _spec(
         "ADBE Text Index End",
@@ -2579,6 +2613,7 @@ _TEXT_RANGE_SELECTOR_SPECS: list[PropSpec | GroupSpec] = [
         PropertyValueType.OneD,
         min_value=-99999,
         max_value=99999,
+        hint_bounds=(0.0, 32000.0),
     ),
     _spec(
         "ADBE Text Index Offset",
@@ -2587,6 +2622,7 @@ _TEXT_RANGE_SELECTOR_SPECS: list[PropSpec | GroupSpec] = [
         PropertyValueType.OneD,
         min_value=-99999,
         max_value=99999,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     GroupSpec("ADBE Text Range Advanced", "Advanced"),
 ]
@@ -2631,7 +2667,7 @@ _TEXT_WIGGLY_SELECTOR_SPECS: list[PropSpec] = [
         "Wiggles/Second",
         2.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Text Character Correlation",
@@ -2646,14 +2682,14 @@ _TEXT_WIGGLY_SELECTOR_SPECS: list[PropSpec] = [
         "Temporal Phase",
         0.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
+        bound_chunks=False,
     ),
     _spec(
         "ADBE Text Spatial Phase",
         "Spatial Phase",
         0.0,
         PropertyValueType.OneD,
-        bound_chunks=True,
+        bound_chunks=False,
     ),
     _spec("ADBE Text Wiggly Lock Dim", "Lock Dimensions", 0.0, PropertyValueType.OneD),
     _spec(
@@ -2779,16 +2815,22 @@ def _build_text_animator_pool_specs() -> list[PropSpec]:
     specs: list[PropSpec] = []
     for e in TEXT_ANIMATOR_POOL:
         pvt = PropertyValueType(e["pvt"])
-        # AE writes the [0.0] placeholder tdum/tduM for animatable 1D
-        # animator scalars (Tracking Amount, Rotation, Skew Axis, the Hues)
-        # even though ExtendScript exposes no min/max; a materialized one
-        # that lacks them is rejected ("missing data in file"). Bounded 1D
-        # entries already get the bounds via _bound_chunks_hint.
-        unbounded_1d = (
-            pvt == PropertyValueType.OneD
+        # AE 2026 writes no tdum/tduM for the angles (Rotations, Skew Axis,
+        # the Hues) and -32000 / 32000 for the other unbounded non-spatial
+        # entries (Tracking Amount, Line Spacing, Scale 3D), although
+        # ExtendScript reports no min/max for either.
+        angle = e["units"] == "degrees"
+        unbounded = (
+            pvt
+            in (
+                PropertyValueType.OneD,
+                PropertyValueType.TwoD,
+                PropertyValueType.ThreeD,
+            )
             and e["min"] is None
             and e["max"] is None
             and e["cv"] is not False
+            and not angle
         )
         specs.append(
             _spec(
@@ -2802,7 +2844,8 @@ def _build_text_animator_pool_specs() -> list[PropSpec]:
                 # canVary defaults True for the pool; only record False.
                 can_vary_over_time=False if e["cv"] is False else None,
                 units_text=e["units"],
-                bound_chunks=True if unbounded_1d else None,
+                bound_chunks=False if angle else None,
+                hint_bounds=(-32000.0, 32000.0) if unbounded else None,
             )
         )
     return specs

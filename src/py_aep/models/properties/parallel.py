@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, cast
 
 from ...binary.chunk import Chunk, ListChunk
 from ...binary.ldat_chunks import LdatItemType
+from ...binary.misc_chunks import OmtnChunk, TensionItem
 from ...binary.mutations import (
     build_parallel_ldat_item,
     clone_chunk_tree,
@@ -91,6 +92,9 @@ class ParallelKind:
         """Normalize a user-supplied value to the kind's value object."""
         return value
 
+    def write_static(self, prop: Property, value: Any) -> None:
+        """Store a static numeric value the cdat does not hold alone."""
+
     def build_value_chunk(self, prop: Property, value: Any) -> Chunk:
         """Build the parallel-container value chunk holding `value`."""
         raise NotImplementedError
@@ -133,6 +137,21 @@ class _OrientationKind(ParallelKind):
     def held_value(self, prop: Property, time: float) -> Any:
         # Orientation values interpolate numerically.
         return prop.value_at_time(time)
+
+    def coerce(self, value: Any) -> Any:
+        # AE wraps each angle into [0, 360) on write and on read. On AE 2026
+        # [1e6, -30, 725] stores and reads [280, 330, 5].
+        if isinstance(value, list):
+            return [v if 0 <= v < 360 else v % 360.0 for v in value]
+        return value
+
+    def write_static(self, prop: Property, value: Any) -> None:
+        # AE 2026 reads a static Orientation from the `otda` its `otky`
+        # holds, the cdat being a copy.
+        container = prop._kf_value_container
+        if container is not None:
+            for otda in container.chunks:
+                cast("OtdaChunk", otda).values = list(value)
 
     def build_value_chunk(self, prop: Property, value: Any) -> Chunk:
         vals = [float(v) for v in value] if isinstance(value, list) else [0.0, 0.0, 0.0]
@@ -251,7 +270,13 @@ class _ShapeKind(ParallelKind):
         # [107, 114]]).
         if not prop.keyframes:
             return prop._value
-        return prop.value_at_time(time)
+        between = prop.value_at_time(time)
+        if isinstance(between, Shape) and between._tensions is not None:
+            # AE 2026 keys a RotoBezier in-between with the tensions it blends
+            # (0.2 and 0.6 keys give 0.4). A path given by script stores 1.
+            items = [TensionItem(value=t) for t in between._tensions]
+            between._omtn = OmtnChunk(tensions=items)
+        return between
 
     def build_value_chunk(self, prop: Property, value: Any) -> Chunk:
         if not isinstance(value, Shape):

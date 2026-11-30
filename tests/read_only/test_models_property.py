@@ -2604,7 +2604,8 @@ class TestRotoBezierTangents:
         ):
             got = [c for point in getattr(shape, attr) for c in point]
             want = [c for point in expected[name] for c in point]
-            assert got == pytest.approx(want, abs=1e-3, rel=1e-6), attr
+            # To the 15 digits ExtendScript prints.
+            assert got == pytest.approx(want, abs=1e-12, rel=1e-14), attr
 
     def test_stale_aspect_sample_matches_extendscript(self) -> None:
         # Tensions missing (1/3) and a Mask Path aspect of 1.0: AE measures

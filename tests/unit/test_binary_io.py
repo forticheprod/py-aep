@@ -1745,10 +1745,10 @@ class TestPardChunk:
         assert chunk.data == data
 
     def test_generic_pard_roundtrip(self) -> None:
-        """All 7 generic control types dispatch to GenericPardChunk and round-trip."""
+        """All 6 generic control types dispatch to GenericPardChunk and round-trip."""
         from py_aep.binary.misc_chunks import GenericPardChunk, PardChunk
 
-        for ct in (0, 9, 11, 12, 13, 14, 15):
+        for ct in (9, 11, 12, 13, 14, 15):
             body = bytes(range(92))  # non-trivial 92-byte body
             data = self._build_pard(ct, body)
             assert len(data) == 148, f"type {ct}: expected 148, got {len(data)}"
@@ -1763,6 +1763,19 @@ class TestPardChunk:
             out = BytesIO()
             chunk.write(out)
             assert out.getvalue() == data, f"type {ct}: round-trip mismatch"
+
+    def test_layer_pard_default(self) -> None:
+        """A layer pard holds its default layer as an s4 at body offset 72."""
+        from py_aep.binary.misc_chunks import LayerPardChunk, PardChunk
+
+        body = bytes(72) + (-1).to_bytes(4, "big", signed=True) + bytes(range(16))
+        data = self._build_pard(0, body)
+        chunk = PardChunk.read(BytesIO(data), len(data), chunk_type="pard")
+        assert isinstance(chunk, LayerPardChunk)
+        assert chunk.default == -1
+        out = BytesIO()
+        chunk.write(out)
+        assert out.getvalue() == data
 
     def test_generic_pard_name_access(self) -> None:
         """GenericPardChunk exposes the name from the raw header."""

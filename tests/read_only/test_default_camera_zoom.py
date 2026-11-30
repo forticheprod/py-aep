@@ -12,24 +12,11 @@ from pathlib import Path
 
 import pytest
 from conftest import parse_project
+from helpers import custom_view_positions
 
-from py_aep.binary.utils import filter_by_list_type, recursive_find
 from py_aep.resolvers.transform import default_camera_zoom
 
 SAMPLES_DIR = Path(__file__).parent.parent.parent / "samples"
-
-
-def custom_view_positions(item_chunks: list) -> list[list[float]]:
-    """The stored Position of each Custom View layer of a composition."""
-    positions = []
-    for view in filter_by_list_type(chunks=item_chunks, list_type="CLay"):
-        for group in recursive_find(view.chunks, list_type="tdgp"):
-            for index, chunk in enumerate(group.chunks):
-                if chunk.chunk_type == "tdmn" and chunk.value == "ADBE Position":
-                    stream = group.chunks[index + 1]
-                    cdat = recursive_find(stream.chunks, chunk_type="cdat")[0]
-                    positions.append(cdat.values[:3])
-    return positions
 
 
 class TestDefaultCameraZoom:

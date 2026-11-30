@@ -1,30 +1,27 @@
-"""The tangents After Effects draws a RotoBezier mask path with.
+"""How After Effects draws a RotoBezier mask path, and the box-relative form
+it blends and redraws paths in.
 
-After Effects re-aims a RotoBezier mask's stored direction handles from the
-vertices and a per-vertex tension (the shape value's `omtn` chunk), and
-reports the result through `Shape.in_tangents` / `out_tangents`. Rules
-measured on After Effects 2026 by reading back masks with patched tensions
-and aspects (1-6 vertices, open and closed paths, collinear and repeated
-vertices, near-coincident neighbours, keyed paths):
+A path is stored as a bounding box and points relative to it. After Effects
+places those points in a rectangle, works on them there and stores the
+result relative to a box again, all in float32. Rules measured on After
+Effects 2026 by reading back `valueAtTime` and the tangents of masks with
+patched tensions and aspects (1-6 vertices, open and closed paths, collinear
+and repeated vertices, near-coincident neighbours, keyed paths), bit for bit:
 
-- Tangents are computed in normalized mask space with x scaled by the Mask
-  Path's stored aspect (`Tdb4Chunk.pixel_aspect`: the layer's width /
-  height, so pixel space, in current files).
+- A RotoBezier path is redrawn in the rectangle `(0, 0, aspect, 1)`, the
+  aspect being the Mask Path's stored one (`Tdb4Chunk.pixel_aspect`), then
+  stored relative to the bounds it had before.
 - With `k = (1 - tension) / 2`, an interior vertex (every vertex of a closed
   path) points along `next - prev`: its in tangent is `k` times the distance
   to the previous vertex, its out tangent `k` times the distance to the
   next one.
-- An open path's last vertex aims its in tangent at the previous vertex's
-  out handle, then its first vertex aims its out tangent at the second
-  vertex's in handle, each scaled by the end's own `k`; the outer tangents
-  become zero. On a two-vertex path the last vertex aims at the stored out
-  handle of the first.
-- A vertex whose `next - prev` chord is shorter than 1e-6 in that space,
-  and the vertex of a one-vertex path, keep their stored handles.
-- A shape value without tensions uses 1/3 for every vertex.
-- Between keyframes, the tensions blend linearly with the path's progress. A
-  keyframe without tensions contributes 1 at a vertex whose stored handles
-  are both zero, 1/3 at any other.
+- An open path's first vertex is redrawn last. Its last vertex aims its in
+  tangent at the previous vertex's out handle and its first vertex aims its
+  out tangent at the second vertex's in handle. The outer tangents become
+  zero.
+- A vertex whose `next - prev` chord is shorter than 1e-6 keeps its stored
+  handles. The vertex of a one-vertex path gets handles 5 units long.
+- A vertex past the end of the shape value's tensions uses 1/3.
 """
 
 from __future__ import annotations
@@ -32,78 +29,172 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from ..binary.bin_utils import FLOAT32_MAX, to_f4
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-DEFAULT_TENSION = 1.0 / 3.0
+# The tension of a vertex AE smooths, as the float32 it computes with.
+THIRD = to_f4(1.0 / 3.0)
 
 
-def roto_bezier_tangents(
-    vertices: Sequence[Sequence[float]],
-    in_tangents: Sequence[Sequence[float]],
-    out_tangents: Sequence[Sequence[float]],
-    closed: bool,
+def _f4(value: float) -> float:
+    """`value` rounded to float32, an overflow giving an infinity."""
+    if abs(value) > FLOAT32_MAX:
+        return math.copysign(math.inf, value)
+    return to_f4(value)
+
+
+def to_absolute(
+    box: Sequence[float], points: Sequence[Sequence[float]], rect: Sequence[float]
+) -> list[list[float]]:
+    """Box-relative `points` placed in `rect` (left, top, right, bottom)."""
+    left, top, right, bottom = rect
+    width, height = _f4(right - left), _f4(bottom - top)
+    box_left = _f4(_f4(box[0] * width) + left)
+    box_top = _f4(_f4(box[1] * height) + top)
+    span_x = _f4(_f4(_f4(width * box[2]) + left) - box_left)
+    span_y = _f4(_f4(_f4(height * box[3]) + top) - box_top)
+    return [
+        [_f4(_f4(span_x * x) + box_left), _f4(_f4(span_y * y) + box_top)]
+        for x, y in points
+    ]
+
+
+def bounds(points: Sequence[Sequence[float]]) -> list[float]:
+    """The box around `points`."""
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _ratio(value: float, origin: float, span: float) -> float:
+    return 0.0 if span == 0 else _f4(_f4(value - origin) / span)
+
+
+def to_relative(
+    box: Sequence[float], points: Sequence[Sequence[float]], rect: Sequence[float]
+) -> tuple[list[float], list[list[float]]]:
+    """Absolute `points` relative to `box`, and `box` relative to `rect`."""
+    left, top, right, bottom = box
+    span_x, span_y = _f4(right - left), _f4(bottom - top)
+    relative = [[_ratio(x, left, span_x), _ratio(y, top, span_y)] for x, y in points]
+    width, height = _f4(rect[2] - rect[0]), _f4(rect[3] - rect[1])
+    relative_box = [
+        _ratio(left, rect[0], width),
+        _ratio(top, rect[1], height),
+        _ratio(right, rect[0], width),
+        _ratio(bottom, rect[1], height),
+    ]
+    return relative_box, relative
+
+
+def _length(dx: float, dy: float) -> float:
+    return _f4(math.sqrt(_f4(_f4(dy * dy) + _f4(dx * dx))))
+
+
+def _aim(points: list[list[float]], index: int, is_open: bool, tension: float) -> None:
+    """Redraw the handles of the vertex at `points[index]`."""
+    count = len(points)
+    vx, vy = points[index]
+    if count == 3:
+        points[2] = [_f4(vx - 5.0), vy]
+        points[1] = [_f4(vx + 5.0), vy]
+        return
+    prev, nxt = index - 3, index + 3
+    if prev < 0:
+        if is_open:
+            prev, nxt = index, index + 2
+        else:
+            prev = count - 3
+    if nxt == count:
+        if is_open:
+            prev, nxt = index - 2, index
+        else:
+            nxt = 0
+    px, py = points[prev]
+    nx, ny = points[nxt]
+    dx, dy = _f4(nx - px), _f4(ny - py)
+    if -1e-12 < _f4(_f4(dy * dy) + _f4(dx * dx)) < 1e-12:
+        return
+    length = _f4(_f4(dx * dx) + _f4(dy * dy))
+    if length >= 1e-12:
+        length = _f4(math.sqrt(length))
+        dx, dy = _f4(dx / length), _f4(dy / length)
+    k = _f4((1.0 - tension) * 0.5)
+
+    def reach(qx: float, qy: float) -> float:
+        distance = _length(_f4(qx - vx), _f4(qy - vy))
+        if -1e-12 < _f4(_f4(distance * distance) * k) < 1e-12:
+            return _f4(k * 1e-12 * 1.1)
+        return distance
+
+    after = _f4(reach(nx, ny) * k)
+    before = _f4(-reach(px, py) * k)
+    points[(index - 1) % count] = [
+        _f4(vx + _f4(dx * before)),
+        _f4(vy + _f4(before * dy)),
+    ]
+    points[index + 1] = [_f4(vx + _f4(dx * after)), _f4(vy + _f4(after * dy))]
+
+
+def roto_bezier_points(
+    box: Sequence[float],
+    points: Sequence[Sequence[float]],
     tensions: Sequence[float],
-    scale_x: float,
-    scale_y: float,
-) -> tuple[list[list[float]], list[list[float]]]:
-    """`(in_tangents, out_tangents)` of a RotoBezier path.
+    aspect: float,
+    is_open: bool,
+) -> tuple[list[float], list[list[float]]]:
+    """A RotoBezier path's `(box, points)` with the handles AE draws.
 
     Args:
-        vertices: The path's vertices, in layer pixels.
-        in_tangents: The stored incoming handles, in layer pixels.
-        out_tangents: The stored outgoing handles, in layer pixels.
-        closed: Whether the path is closed.
-        tensions: One tension per vertex.
-        scale_x: Multiplier from layer pixels to the measuring space along x
-            (the stored aspect over the layer width).
-        scale_y: The same along y (one over the layer height).
+        box: The stored bounding box.
+        points: The stored points relative to `box`, three per vertex
+            (vertex, out handle, in handle of the next vertex).
+        tensions: One float32 tension per vertex. A vertex past the end
+            uses 1/3.
+        aspect: The Mask Path's stored aspect.
+        is_open: Whether the path is open.
     """
-    points = [(x * scale_x, y * scale_y) for x, y in vertices]
+    if not points:
+        return list(box), []
+    rect = (0.0, 0.0, _f4(aspect), 1.0)
+    absolute = to_absolute(box, points, rect)
+    before = bounds(absolute)
+    count = len(absolute)
+    order = list(range(3 if is_open else 0, count, 3))
+    if is_open:
+        order.append(0)
+    for index in order:
+        vertex = index // 3
+        tension = tensions[vertex] if vertex < len(tensions) else THIRD
+        _aim(absolute, index, is_open, tension)
+    return to_relative(before, absolute, rect)
+
+
+def invent_tensions(points: Sequence[Sequence[float]]) -> list[float]:
+    """The tensions AE gives a path that stores none: 1 at a vertex whose
+    handle points both sit on it, 1/3 at any other."""
+    tensions = []
     count = len(points)
-    ks = [(1.0 - t) * 0.5 for t in tensions]
-    ins = [[x * scale_x, y * scale_y] for x, y in in_tangents]
-    outs = [[x * scale_x, y * scale_y] for x, y in out_tangents]
-
-    def aim(i: int, prev: tuple[float, float], nxt: tuple[float, float]) -> None:
-        vx, vy = points[i]
-        px, py = prev
-        nx, ny = nxt
-        dx, dy = nx - px, ny - py
-        # A chord shorter than 1e-6 keeps the stored handles.
-        if dx * dx + dy * dy < 1e-12:
-            return
-        chord = math.hypot(dx, dy)
-        ux, uy = dx / chord, dy / chord
-        before = math.hypot(vx - px, vy - py) * ks[i]
-        after = math.hypot(nx - vx, ny - vy) * ks[i]
-        ins[i] = [-ux * before, -uy * before]
-        outs[i] = [ux * after, uy * after]
-
-    for i in range(count) if closed else range(1, count - 1):
-        aim(i, points[i - 1], points[(i + 1) % count])
-    if not closed and count >= 2:
-        bx, by = points[-2]
-        aim(count - 1, (bx + outs[-2][0], by + outs[-2][1]), points[-1])
-        sx, sy = points[1]
-        aim(0, points[0], (sx + ins[1][0], sy + ins[1][1]))
-    return (
-        [[x / scale_x, y / scale_y] for x, y in ins],
-        [[x / scale_x, y / scale_y] for x, y in outs],
-    )
+    for index in range(0, count, 3):
+        vx, vy = points[index]
+        reaches = []
+        for hx, hy in (points[(index - 1) % count], points[index + 1]):
+            ex, ey = _f4(vx - hx), _f4(vy - hy)
+            reaches.append(_f4(_f4(ex * ex) + _f4(ey * ey)))
+        smooth = not (-1e-12 < reaches[0] < 1e-12 and reaches[1] < 1e-12)
+        tensions.append(THIRD if smooth else 1.0)
+    return tensions
 
 
 def keyframe_tensions(
-    tensions: Sequence[float],
     in_tangents: Sequence[Sequence[float]],
     out_tangents: Sequence[Sequence[float]],
 ) -> list[float]:
-    """The tensions a keyframe's path contributes to an in-between value:
-    its own, or, when it has none, 1 at a vertex whose stored handles are
-    both zero and 1/3 at any other."""
-    if len(tensions) == len(in_tangents):
-        return list(tensions)
+    """The tensions of a path value without its own: 1 at a vertex whose
+    stored handles are both zero and 1/3 at any other."""
     return [
-        1.0 if not any(a) and not any(b) else DEFAULT_TENSION
+        1.0 if not any(a) and not any(b) else THIRD
         for a, b in zip(in_tangents, out_tangents)
     ]

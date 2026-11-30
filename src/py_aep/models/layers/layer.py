@@ -15,6 +15,7 @@ from ...binary.mutations import (
     build_gide_list,
     build_ovdg,
     clone_chunk_tree,
+    collect_layer_ref_tdpi_ids,
     remap_layer_ref_tdpi,
     rewrite_owner_tdpi,
     rewrite_time_base,
@@ -1300,6 +1301,23 @@ class Layer(PropertyGroup):
                     and ldta.matte_layer_id == removed_id
                 ):
                     ldta.matte_layer_id = 0
+
+        # Effect layer params that name this layer go back to their
+        # default, the layer the effect is on or none, as in AE 2026.
+        for layer in comp.layers:
+            if layer is self:
+                continue
+            # The chunks are read first, so a layer whose effects do not name
+            # it keeps its property tree deferred.
+            refs: set[int] = set()
+            for _, sspc in _effect_instances([layer._layer_list]):
+                collect_layer_ref_tdpi_ids(sspc, refs)
+            if removed_id not in refs:
+                continue
+            effects = cast("PropertyGroup", layer.effects)
+            for child in effects._leaf_properties():
+                if child._tdpi is not None and child._tdpi.value == removed_id:
+                    child._tdpi.value = layer.id if child._default_layer_is_owner else 0
 
         # Update source _used_in if this layer references a source item
         comp._project._ensure_used_in_linked()

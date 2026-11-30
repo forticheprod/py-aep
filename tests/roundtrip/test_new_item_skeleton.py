@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from conftest import get_comp
+from helpers import custom_view_positions
 
 from py_aep import parse as parse_aep
 from py_aep.binary.chunk import Chunk, read_aep
@@ -211,20 +212,12 @@ class TestNewCompSkeleton:
 
     def test_custom_views_sit_at_the_default_zoom(self, tmp_path: Path) -> None:
         # AE 2026 stores 2666.6666666 in the Custom Views of a 1920 wide comp
-        # with square pixels (samples/versions/ae2026/complete.aep).
+        # with square pixels, as in samples/versions/ae2026/complete.aep.
         app = parse_aep(SAMPLES_DIR / "folder" / "folder.aep")
         app.project.root_folder.add_comp("Views", 1920, 1080, 1.0, 10.0, 30.0)
         rifx = _saved_rifx(app, tmp_path)
         item = _find_comp_item(rifx, "Views")
-        positions = []
-        for view in filter_by_list_type(chunks=item.chunks, list_type="CLay"):
-            for group in recursive_find(view.chunks, list_type="tdgp"):
-                for index, chunk in enumerate(group.chunks):
-                    if chunk.chunk_type == "tdmn" and chunk.value == "ADBE Position":
-                        stream = group.chunks[index + 1]
-                        cdat = recursive_find(stream.chunks, chunk_type="cdat")[0]
-                        positions.append(cdat.values[:3])
-        assert positions == [
+        assert custom_view_positions(item.chunks) == [
             [-1706.6666666, -2126.6666666, -2666.6666666],
             [960.0, -2126.6666666, -2666.6666666],
             [3626.6666666, -2126.6666666, -2666.6666666],

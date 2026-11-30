@@ -57,3 +57,14 @@ class TestShapeFromScratch:
         new = [[0.0, 0.0], [300.0, 0.0], [150.0, 240.0]]
         s.vertices = new
         assert _approx_points(s.vertices, new)
+
+    def test_reads_back_the_given_coordinates(self) -> None:
+        # AE 2026 reports a new Shape's coordinates as given, and on the
+        # 1 / 65536 pixel grid only once the path is stored.
+        s = Shape(
+            [[0.3, 0.7], [1000.1, 20.2]],
+            [[0.1, 0.0], [0.0, 0.0]],
+            [[0.0, 0.0], [0.0, 0.0]],
+        )
+        assert s.vertices == [[0.3, 0.7], [1000.1, 20.2]]
+        assert _approx_points(s.in_tangents, [[0.1, 0.0], [0.0, 0.0]], 1e-12)
