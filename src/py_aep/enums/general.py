@@ -100,8 +100,11 @@ class AlphaMode(IntEnum):
 
     @classmethod
     def from_binary(cls, value: int) -> AlphaMode:
-        """Convert binary value to AlphaMode."""
-        return _ALPHA_MODE_BINARY_MAP.get(value, cls.IGNORE)
+        """Convert binary value to AlphaMode.
+
+        A source without alpha stores 3, which AE 2026 reports as STRAIGHT.
+        """
+        return _ALPHA_MODE_BINARY_MAP.get(value, cls.STRAIGHT)
 
     def to_binary(self) -> int:
         """Convert AlphaMode to binary value."""

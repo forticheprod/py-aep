@@ -137,8 +137,13 @@ class ComposerEngine(IntEnum):
     See: https://ae-scripting.docsforadobe.dev/text/textdocument/#textdocumentcomposerengine
     """
 
-    LATIN_CJK_ENGINE = 10413
-    UNIVERSAL_TYPE_ENGINE = 10414
+    LATIN_CJK_ENGINE = 10412
+    UNIVERSAL_TYPE_ENGINE = 10413
+
+    @classmethod
+    def from_binary(cls, value: int) -> ComposerEngine:
+        """Convert COS value (0-1) to ComposerEngine."""
+        return cls(value + 10412)
 
 
 class DigitSet(IntEnum):
@@ -315,13 +320,19 @@ class ParagraphJustification(IntEnum):
     def from_binary(cls, value: int) -> ParagraphJustification:
         """Convert COS value (0-6) to ParagraphJustification.
 
-        COS 0 is `LEFT_JUSTIFY`; the `MULTIPLE_JUSTIFICATIONS` sentinel
-        is never stored, so the offset is the member value minus 7413.
+        COS 0 is `LEFT_JUSTIFY`. AE 2026 also reads -1 as `LEFT_JUSTIFY`.
         """
+        if value == -1:
+            return cls.LEFT_JUSTIFY
         return cls(value + 7413)
 
     def to_binary(self) -> int:
-        """Convert ParagraphJustification to COS value (0-6)."""
+        """Convert ParagraphJustification to COS value (0-6).
+
+        `MULTIPLE_JUSTIFICATIONS` stores `CENTER_JUSTIFY`, as AE 2026 does.
+        """
+        if self is ParagraphJustification.MULTIPLE_JUSTIFICATIONS:
+            return ParagraphJustification.CENTER_JUSTIFY.to_binary()
         return int(self) - 7413
 
 

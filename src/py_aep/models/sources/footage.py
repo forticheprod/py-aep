@@ -125,7 +125,8 @@ class FootageSource:
         post_set="_on_alpha_mode_set",
     )
     """Defines how the alpha information in the footage is interpreted.
-    If `has_alpha` is `False`, this attribute has no relevant meaning.
+    If `has_alpha` is `False`, this attribute has no relevant meaning, and
+    reads [AlphaMode.STRAIGHT][py_aep.enums.AlphaMode] as in After Effects.
     Read / Write."""
 
     field_separation_type = ChunkField.enum(

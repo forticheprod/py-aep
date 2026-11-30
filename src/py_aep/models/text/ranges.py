@@ -1427,7 +1427,9 @@ class CharacterRange(_TextRange):
 
     # -- Paragraph style fields (resolved over paragraph runs) -------------------
 
-    justification = RangeField.enum(ParagraphJustification, "para", "0")
+    justification = RangeField.enum(
+        ParagraphJustification, "para", "0", default=ParagraphJustification.LEFT_JUSTIFY
+    )
     """The justification of paragraphs in the range; `None` when mixed. Read / Write."""
 
     first_line_indent = RangeField.float(
