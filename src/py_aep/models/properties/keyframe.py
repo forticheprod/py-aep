@@ -848,6 +848,16 @@ class Keyframe:
             target._speed_factor = factor
             target._write_from(source)
 
+    def _store_ease(self, direction: str, sides: list[tuple[float, float]]) -> None:
+        """Store `(speed, influence)` pairs in the file's units, without the
+        checks and the 100 % cap of `_apply_ease`."""
+        self._ensure_ease()
+        backing = (
+            self._in_temporal_ease if direction == "in" else self._out_temporal_ease
+        )
+        for ease, (speed, influence) in zip(cast("list[KeyframeEase]", backing), sides):
+            ease._store(speed, influence)
+
     def _speed_unit_factor(self) -> float:
         """Reported / stored ratio of this keyframe's ease speeds."""
         prop = self._property

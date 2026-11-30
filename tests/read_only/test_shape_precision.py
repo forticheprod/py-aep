@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from conftest import get_comp, parse_project
 
-from py_aep.models.properties.property import Property
 from py_aep.models.properties.shape import Shape
+
+if TYPE_CHECKING:
+    from py_aep.models.project import Project
 
 SAMPLES_DIR = Path(__file__).parent.parent.parent / "samples"
 
@@ -41,21 +44,17 @@ def _exported_shapes(node: object, found: set) -> None:
             _exported_shapes(value, found)
 
 
-def _stored_shapes(project) -> list[Shape]:
+def _stored_shapes(project: Project) -> list[Shape]:
     shapes = []
     for comp in project.compositions:
-        stack = list(comp.layers)
-        while stack:
-            node = stack.pop()
-            if not isinstance(node, Property):
-                stack.extend(node.properties)
-                continue
-            values = [node.value]
-            for keyframe in node.keyframes:
-                values.append(keyframe.value)
-            for value in values:
-                if isinstance(value, Shape) and not value._is_roto_bezier():
-                    shapes.append(value)
+        for layer in comp.layers:
+            for prop in layer._leaf_properties():
+                values = [prop.value]
+                for keyframe in prop.keyframes:
+                    values.append(keyframe.value)
+                for value in values:
+                    if isinstance(value, Shape) and not value._is_roto_bezier():
+                        shapes.append(value)
     return shapes
 
 

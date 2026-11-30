@@ -72,23 +72,11 @@ def parse_orientation(
     prop._wrapper = otst_chunk
     ORIENTATION_KIND.apply_model_metadata(prop)
 
-    # cdat is parameterized with is_le; .value returns the correctly-
-    # endian doubles regardless of context.
-    try:
-        cdat = cast(
-            "CdatChunk", find_by_type(chunks=tdbs_chunk.chunks, chunk_type="cdat")
-        )
-        values = list(cdat.values)
-        while len(values) < 3:
-            values.append(0.0)
-        prop._cache_value(values[:3])
-    except ChunkNotFoundError:
-        prop._cache_value(None)
-
     # Animated orientation keyframes store their 3-component values in
     # otky > otda chunks (one otda per keyframe), a sibling of tdbs inside
     # otst.  The tdbs items carry ease only and no value at all, so each
     # keyframe's value comes from the otda data instead.
+    otda_chunks: list[OtdaChunk] = []
     try:
         otky_chunk = find_by_list_type(chunks=otst_chunk.chunks, list_type="otky")
         prop._kf_value_container = otky_chunk
@@ -98,9 +86,28 @@ def parse_orientation(
         )
         for idx, kf in enumerate(prop.keyframes):
             if idx < len(otda_chunks):
-                kf._cache_value(list(otda_chunks[idx].values))
+                kf._cache_value(ORIENTATION_KIND.coerce(list(otda_chunks[idx].values)))
     except ChunkNotFoundError:
         pass
+
+    # cdat is parameterized with is_le; .value returns the correctly-
+    # endian doubles regardless of context.
+    try:
+        cdat = cast(
+            "CdatChunk", find_by_type(chunks=tdbs_chunk.chunks, chunk_type="cdat")
+        )
+        # AE 2026 reads a static Orientation from the otda, the cdat being a
+        # copy.
+        if len(otda_chunks) == 1:
+            values = list(otda_chunks[0].values)
+        else:
+            values = list(cdat.values)
+        while len(values) < 3:
+            values.append(0.0)
+        # Cached only, so a stored angle outside [0, 360) stays in the file.
+        prop._cache_written(ORIENTATION_KIND.coerce(values[:3]))
+    except ChunkNotFoundError:
+        prop._cache_value(None)
 
     return prop
 

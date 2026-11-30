@@ -95,21 +95,38 @@ class KeyframeEase:
             self._influence = influence
             return
         raw_speed = speed / self._speed_factor if self._speed_factor else speed
-        raw_influence = influence / 100
+        self._store(raw_speed, influence / 100)
+
+    def _store(self, speed: float, influence: float) -> None:
+        """Write `(speed, influence)` in the file's units, as `_stored`
+        reads them."""
         if self._is_array():
             getattr(self._kf_data, f"{self._direction}_speed")[
                 self._dimension_index
-            ] = raw_speed
+            ] = speed
             getattr(self._kf_data, f"{self._direction}_influence")[
                 self._dimension_index
-            ] = raw_influence
+            ] = influence
         else:
-            setattr(self._kf_data, f"{self._direction}_speed", raw_speed)
-            setattr(self._kf_data, f"{self._direction}_influence", raw_influence)
+            setattr(self._kf_data, f"{self._direction}_speed", speed)
+            setattr(self._kf_data, f"{self._direction}_influence", influence)
 
     def _is_array(self) -> bool:
         """Whether the backing kf_data stores speed/influence as arrays."""
         return isinstance(getattr(self._kf_data, f"{self._direction}_speed"), list)
+
+    def _stored(self, speed_factor: float) -> tuple[float, float]:
+        """`(speed, influence)` in the file's units, the speed per stored
+        value unit and the influence as a fraction. A chunk-less ease's
+        speed is divided by `speed_factor`."""
+        data = self._kf_data
+        if data is None:
+            return self._speed / speed_factor, self._influence / 100.0
+        speed = getattr(data, f"{self._direction}_speed")
+        influence = getattr(data, f"{self._direction}_influence")
+        if isinstance(speed, list):
+            return speed[self._dimension_index], influence[self._dimension_index]
+        return speed, influence
 
     @property
     def speed(self) -> float:

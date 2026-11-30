@@ -603,9 +603,8 @@ class PardChunk(Chunk):
 class GenericPardChunk(PardChunk):
     """Generic pard for control types without specialized body parsing.
 
-    Covers SDK `PF_ParamType` values 0 (LAYER), 9 (NO_DATA),
-    11 (ARBITRARY_DATA), 12 (PATH), 13 (GROUP_START), 14 (GROUP_END)
-    and 15 (BUTTON).
+    Covers SDK `PF_ParamType` values 9 (NO_DATA), 11 (ARBITRARY_DATA),
+    12 (PATH), 13 (GROUP_START), 14 (GROUP_END) and 15 (BUTTON).
     All are 148 bytes: 56-byte header + 92-byte body.
     """
 
@@ -614,6 +613,20 @@ class GenericPardChunk(PardChunk):
     _raw_name: bytes = bytes_field(32, repr=False)
     _pad_post: bytes = bytes_field(8, repr=False)
     _body: bytes = bytes_field(92, repr=False)
+
+
+@define
+class LayerPardChunk(PardChunk):
+    """Layer control (type 0, SDK `PF_LayerDef`). Its s4 default at body
+    offset 72 is -1 for the layer the effect is on, 0 for none."""
+
+    _pad_pre: bytes = bytes_field(15, repr=False)
+    property_control_type: int = u1_field(default=0)
+    _raw_name: bytes = bytes_field(32, repr=False)
+    _pad_post: bytes = bytes_field(8, repr=False)
+    _body_head: bytes = bytes_field(72, repr=False)
+    default: int = s4_field()
+    _body_tail: bytes = bytes_field(16, repr=False)
 
 
 @define
@@ -981,7 +994,7 @@ class OtlnChunk(Chunk):
 
 
 _PARD_VARIANTS: dict[int, type[PardChunk]] = {
-    0: GenericPardChunk,
+    0: LayerPardChunk,
     1: IntegerPardChunk,
     2: ScalarPardChunk,
     3: AnglePardChunk,

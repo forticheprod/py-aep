@@ -24,7 +24,7 @@ from helpers import get_comp, load_expected, parse_project
 from py_aep.models.properties.property import Property
 from py_aep.models.properties.shape import Shape
 from py_aep.resolvers.interpolation import (
-    _subdivision_cuts,
+    _pad_path,
     euler_to_quaternion,
     interpolate_shapes,
     slerp_orientation,
@@ -36,12 +36,10 @@ if TYPE_CHECKING:
 SAMPLES_DIR = Path(__file__).parent.parent.parent / "samples" / "models" / "property"
 VAT_DIR = SAMPLES_DIR / "value_at_time"
 
-# Path vertices are stored as float32, so a blend of two of them cannot be
-# closer than about 1e-5 of AE's double. An effect point follows AE's own
-# arc-length model and matches to the digits ExtendScript prints.
+# A path, like an effect point, matches to the digits ExtendScript prints.
 _TOLERANCE = {
-    "ADBE Mask Shape": 1e-4,
-    "ADBE Vector Shape": 1e-4,
+    "ADBE Mask Shape": 1e-12,
+    "ADBE Vector Shape": 1e-12,
     "ADBE Orientation": 1e-8,
     "ADBE FreePin3 PosPin Position": 1e-9,
     "ADBE Opacity": 1e-9,
@@ -249,9 +247,10 @@ class TestShapeInterpolationEdges:
     @pytest.mark.parametrize(
         ("segments", "target", "expected"),
         [
-            # AE bisects breadth-first: every segment once in path order,
-            # then every half in that order. Read off AE 2026 across
-            # sources of 2 to 5 segments and targets up to 12.
+            # Where the new vertices cut each segment of a straight closed
+            # polygon. Every segment is cut once in path order, then every
+            # half in that order. Read off AE 2026 across sources of 2 to 5
+            # segments and targets up to 12.
             (3, 3, [[], [], []]),
             (3, 4, [[0.5], [], []]),
             (3, 5, [[0.5], [0.5], []]),
@@ -265,10 +264,51 @@ class TestShapeInterpolationEdges:
             (5, 7, [[0.5], [0.5], [], [], []]),
         ],
     )
-    def test_subdivision_is_breadth_first(
+    def test_subdivision_cuts(
         self, segments: int, target: int, expected: list[list[float]]
     ) -> None:
-        assert _subdivision_cuts(segments, target) == expected
+        corners = [[0.0, 0.0], [16.0, 0.0], [32.0, 16.0], [16.0, 32.0], [0.0, 16.0]]
+        corners = corners[:segments]
+        points: list[list[float]] = []
+        for index, corner in enumerate(corners):
+            points += [
+                list(corner),
+                list(corner),
+                list(corners[(index + 1) % segments]),
+            ]
+        _pad_path(points, 3 * target, False, [])
+        cuts: list[list[float]] = [[] for _ in corners]
+        segment = -1
+        for vertex in points[::3]:
+            if segment + 1 < segments and vertex == corners[segment + 1]:
+                segment += 1
+                continue
+            start, end = corners[segment], corners[(segment + 1) % segments]
+            axis = 0 if end[0] != start[0] else 1
+            cuts[segment].append(
+                (vertex[axis] - start[axis]) / (end[axis] - start[axis])
+            )
+        assert cuts == expected
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            # AE splits segments 0, 2, 4 and so on of the growing path, back
+            # to 0 past its end.
+            (4, [0.0, 5.0, 10.0, 10.0]),
+            (5, [0.0, 5.0, 10.0, 10.0, 10.0]),
+            (6, [0.0, 5.0, 10.0, 10.0, 10.0, 5.0]),
+            (7, [0.0, 2.5, 5.0, 10.0, 10.0, 10.0, 5.0]),
+        ],
+    )
+    def test_subdivision_is_breadth_first(
+        self, target: int, expected: list[float]
+    ) -> None:
+        left = Shape([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
+        right = Shape([[float(i), 0.0] for i in range(target)])
+        blended = interpolate_shapes(left, right, 0.0)
+        assert blended is not None
+        assert [v[0] for v in blended.vertices] == expected
 
     def test_vertex_count_mismatch_resamples_the_shorter_path(self) -> None:
         left = Shape([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]])
@@ -306,10 +346,13 @@ class TestShapeInterpolationEdges:
     def test_empty_shapes_hold_the_left_key(self) -> None:
         assert interpolate_shapes(Shape([]), Shape([]), 0.5) is None
 
-    def test_closed_comes_from_the_left_key(self) -> None:
+    def test_open_only_when_both_keys_are(self) -> None:
         left = Shape([[0.0, 0.0], [10.0, 0.0]], closed=False)
         right = Shape([[0.0, 0.0], [10.0, 0.0]], closed=True)
         blended = interpolate_shapes(left, right, 0.5)
+        assert blended is not None
+        assert blended.closed is True
+        blended = interpolate_shapes(left, Shape(left.vertices, closed=False), 0.5)
         assert blended is not None
         assert blended.closed is False
 

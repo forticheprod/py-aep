@@ -145,7 +145,7 @@ class MaskPropertyGroup(PropertyGroup):
             # a corner) and 1/3 otherwise, then stores the tangents those
             # tensions draw as the handles.
             tensions = [
-                keyframe_tensions([], s._stored_tangents(-1), s._stored_tangents(1))
+                keyframe_tensions(s._stored_tangents(-1), s._stored_tangents(1))
                 for s in shapes
             ]
             self._mask_shape_tdsb.roto_bezier = True

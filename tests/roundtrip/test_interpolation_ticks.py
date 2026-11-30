@@ -10,13 +10,18 @@ the maths library, so it is held to a few ulps instead.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 import py_aep
 from py_aep import KeyframeEase, KeyframeInterpolationType
 
+if TYPE_CHECKING:
+    from py_aep.models.layers.av_layer import AVLayer
 
-def _layer(fps: float = 24.0, width: int = 1920, height: int = 1080):
+
+def _layer(fps: float = 24.0, width: int = 1920, height: int = 1080) -> AVLayer:
     app = py_aep.new()
     comp = app.project.root_folder.add_comp("C", width, height, 1.0, 10.0, fps)
     return comp.add_solid([1, 0, 0], "L", 100, 100, 1.0)
@@ -95,6 +100,23 @@ class TestLinearSegments:
                 30720,
             ]
             assert rotation.value_at_time(time) == value
+
+    def test_times_beyond_the_tick_grid(self) -> None:
+        # AE 2026 holds the last key for a huge time and the first for a
+        # huge negative one, whatever the stretch.
+        for stretch in (100.0, 50.0, -100.0):
+            layer = _layer()
+            layer.stretch = stretch
+            rotation = layer.property("Transform").property("Rotation")
+            rotation.set_value_at_time(1.0, 0.0)
+            rotation.set_value_at_time(2.0, 90.0)
+            for time, value in (
+                (5e303, 90.0),
+                (-5e303, 0.0),
+                (1e306, 90.0),
+                (-1e306, 0.0),
+            ):
+                assert rotation.value_at_time(time) == value
 
 
 class TestEasedSegment:

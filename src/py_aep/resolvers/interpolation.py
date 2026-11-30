@@ -21,16 +21,26 @@ from __future__ import annotations
 
 import functools
 import math
-from collections import deque
-from typing import TYPE_CHECKING, NamedTuple, Tuple, cast
+from typing import TYPE_CHECKING, NamedTuple, Optional, Tuple, cast
 
+from py_aep.binary.ldat_chunks import ShapePoint
+from py_aep.binary.misc_chunks import ShphChunk
 from py_aep.enums import KeyframeInterpolationType
 from py_aep.models.properties.parallel import ORIENTATION_KIND, SHAPE_KIND
 from py_aep.models.properties.shape import Shape
-from py_aep.resolvers.roto_bezier import keyframe_tensions
+from py_aep.resolvers.roto_bezier import (
+    THIRD,
+    _f4,
+    bounds,
+    invent_tensions,
+    to_absolute,
+    to_relative,
+)
 from py_aep.resolvers.transform import _euler_xyz
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from ..models.properties.keyframe import Keyframe
     from ..models.properties.keyframe_ease import KeyframeEase
     from ..models.properties.parallel import ParallelKind
@@ -52,11 +62,6 @@ _DEFAULT_INFLUENCE = 100.0 / 6.0  # 16.6667 %
 # which agreed with AE only to ~1e-5 in the parameter.
 
 _EPS = 1e-10
-
-# AE saturates a vertical slope instead of dividing by a near-zero dx: inside
-# this window it reports +/- this value.
-_VERTICAL_SLOPE_EPS = 1e-12
-_VERTICAL_SLOPE = 1e10
 
 
 def _bez_A(a1: float, a2: float) -> float:
@@ -147,36 +152,29 @@ class _BezierEasing:
         self._cy2 = cy2
 
     def get(self, x: float) -> float:
-        """Map x in [0,1] to eased y in [0,1]."""
-        # The curve is the identity when both handles sit on the diagonal.
-        if self._cx1 == self._cy1 and self._cx2 == self._cy2:
-            return x
-        return _calc_bezier(self.parameter_at(x), self._cy1, self._cy2)
-
-    def parameter_at(self, x: float) -> float:
-        """The curve parameter `u` whose x-coordinate is `x`.
-
-        Callers that place their control points in absolute value space
-        (rather than the normalized 0-1 y used by `get`) need the parameter
-        itself: only the TIME axis is normalized there.
+        """Map x in [0,1] to eased y in [0,1].
 
         As in AE, an `x` within `_EPS` of either end snaps to that end
         before any solving happens.
         """
+        # The curve is the identity when both handles sit on the diagonal.
+        if self._cx1 == self._cy1 and self._cx2 == self._cy2:
+            return x
         if x < 0.0 or abs(x) < _EPS:
-            return 0.0
-        if x > 1.0 or abs(x - 1.0) < _EPS:
-            return 1.0
-        u = _solve_cubic(
-            _bez_A(self._cx1, self._cx2),
-            _bez_B(self._cx1, self._cx2),
-            _bez_C(self._cx1),
-            -x,
-        )
+            u: float | None = 0.0
+        elif x > 1.0 or abs(x - 1.0) < _EPS:
+            u = 1.0
+        else:
+            u = _solve_cubic(
+                _bez_A(self._cx1, self._cx2),
+                _bez_B(self._cx1, self._cx2),
+                _bez_C(self._cx1),
+                -x,
+            )
         # No root in [0, 1] means the curve does not reach `x`, which only
         # happens on a degenerate one. Fall back to the linear estimate
         # rather than to AE's undefined result.
-        return x if u is None else u
+        return _calc_bezier(x if u is None else u, self._cy1, self._cy2)
 
 
 # Cache for easing functions (mirroring lottie-web's BezierFactory cache)
@@ -194,183 +192,65 @@ def _get_bezier_easing(cx1: float, cy1: float, cx2: float, cy2: float) -> _Bezie
     return easing
 
 
-# ---------------------------------------------------------------------------
-# Speed/influence -> bezier control points conversion
-# ---------------------------------------------------------------------------
-# AEP stores temporal ease as (speed, influence) pairs.
-# Lottie JSON stores temporal ease as bezier control points (o.x, o.y, i.x, i.y)
-# in a normalized [0,1] coordinate space.
-#
-# The bodymovin exporter converts from AEP to Lottie format as follows:
-#   outgoing: cx1 = out_influence / 100, cy1 = out_speed_normalized
-#   incoming: cx2 = 1 - in_influence / 100, cy2 = 1 - in_speed_normalized
-#
-# Where speed_normalized = speed * influence_fraction * dt / (v1 - v0)
-# For spatial properties, speed is in position-units/sec.
+def _value_handles(
+    out_side: _Side, in_side: _Side, v0: float, v1: float, dt: float
+) -> tuple[_Point2, _Point2]:
+    """The inner control points of a temporal segment in (seconds, value).
 
-
-def _ease_to_bezier_1d(
-    t0: float,
-    t1: float,
-    v0: float,
-    v1: float,
-    out_ease: KeyframeEase,
-    in_ease: KeyframeEase,
-) -> tuple[float, float, float, float]:
-    """Convert AEP speed/influence ease to normalized bezier control points.
-
-    Returns (cx1, cy1, cx2, cy2) for use with BezierEasing.
+    AE places an eased side's handle `influence` of the span along time at
+    its speed, absolutely rather than as a fraction of `v1 - v0`, so keys
+    holding the same value still bow (issue #225). A LINEAR side's handle
+    sits `_LINEAR_HANDLE` of the way along the chord.
     """
-    dt = t1 - t0
-    dv = v1 - v0
-
-    o_spd, o_inf = out_ease.speed, out_ease.influence
-    i_spd, i_inf = in_ease.speed, in_ease.influence
-
-    # Normalized influence (x-axis control points)
-    cx1 = o_inf / 100.0
-    cx2 = 1.0 - i_inf / 100.0
-
-    # Normalized speed (y-axis control points)
-    # cy1 = outgoing speed * influence_fraction * dt / dv
-    # cy2 = 1 - incoming speed * influence_fraction * dt / dv
-    if abs(dv) > 1e-12:
-        cy1 = o_spd * cx1 * dt / dv
-        cy2 = 1.0 - i_spd * (1.0 - cx2) * dt / dv
+    if out_side is None:
+        p1 = (dt * _LINEAR_HANDLE, (v1 - v0) * _LINEAR_HANDLE + v0)
     else:
-        # No value change: linear
-        cy1 = cx1
-        cy2 = cx2
+        speed, influence = out_side
+        reach = dt * influence
+        p1 = (reach, reach * speed + v0)
+    if in_side is None:
+        p2 = (dt - dt * _LINEAR_HANDLE, v1 - (v1 - v0) * _LINEAR_HANDLE)
+    else:
+        speed, influence = in_side
+        reach = -influence * dt
+        p2 = (reach + dt, reach * speed + v1)
+    return p1, p2
 
-    return cx1, cy1, cx2, cy2
+
+def _lerp2(p: _Point2, q: _Point2, u: float) -> _Point2:
+    return (p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u)
 
 
-def _ease_value_handles(
-    t0: float,
-    t1: float,
-    v0: float,
-    v1: float,
-    out_ease: KeyframeEase,
-    in_ease: KeyframeEase,
-) -> tuple[float, float]:
-    """The two value-space control points of a temporal bezier segment.
+def _slope(p: _Point2, q: _Point2) -> float:
+    return 0.0 if p[0] == q[0] else (q[1] - p[1]) / (q[0] - p[0])
 
-    After Effects places the ease handles absolutely - `v0 + speed_out * io
-    * dt` and `v1 - speed_in * ii * dt`, with `io`/`ii` the influence
-    fractions - not as a fraction of `v1 - v0`. The two formulations agree
-    whenever the keys differ in value, and only the absolute one keeps the
-    curve bowing when they do not (issue #225: a 1-D BEZIER segment whose
-    keys both hold 50 peaks at 99.5 in AE, not 50).
+
+def split_temporal_segment(
+    v0: float, v1: float, out_side: _Side, in_side: _Side, dt: float, x: float
+) -> list[tuple[float, float]]:
+    """The sides a key added `x` seconds into a segment leaves.
+
+    The segment's curve (`_value_handles`) is split by De Casteljau where it
+    reaches `x`, so it stays as it was. Returns the `(speed, influence)` of
+    the left key's out side, the new key's in and out sides and the right
+    key's in side, each speed the slope of its handle and each influence a
+    fraction of its half. An influence can exceed 1, and a vertical split
+    point gets speed 0 and influence 0. Measured on AE 2026 `addKey`, which
+    this reproduces to 65 ulps or better over 15 eased, LINEAR-to-BEZIER and
+    stretched segments, and exactly where a LINEAR side turns BEZIER.
     """
-    dt = t1 - t0
-    io = out_ease.influence / 100.0
-    ii = in_ease.influence / 100.0
-    return (
-        v0 + out_ease.speed * io * dt,
-        v1 - in_ease.speed * ii * dt,
-    )
-
-
-def segment_value_slope(
-    t0: float,
-    t1: float,
-    v0: float,
-    v1: float,
-    out_ease: KeyframeEase,
-    in_ease: KeyframeEase,
-    t: float,
-) -> float:
-    """`dv/dt` on the temporal bezier segment at time `t`.
-
-    The instantaneous speed a keyframe inserted at `t` has to carry for the
-    curve to come through unchanged.
-    """
-    dt = t1 - t0
-    if dt <= 0:
-        return 0.0
-    cx1, _cy1, cx2, _cy2 = _ease_to_bezier_1d(t0, t1, v0, v1, out_ease, in_ease)
-    easing = _get_bezier_easing(cx1, _cy1, cx2, _cy2)
-    u = easing.parameter_at((t - t0) / dt)
-    y1, y2 = _ease_value_handles(t0, t1, v0, v1, out_ease, in_ease)
-    mu = 1.0 - u
-    dy_du = 3.0 * (mu * mu * (y1 - v0) + 2.0 * mu * u * (y2 - y1) + u * u * (v1 - y2))
-    dx_du = 3.0 * (mu * mu * cx1 + 2.0 * mu * u * (cx2 - cx1) + u * u * (1.0 - cx2))
-    if abs(dx_du) < _VERTICAL_SLOPE_EPS:
-        # The curve is vertical here, so the speed is unbounded. AE reports
-        # its saturation value rather than dividing, inside the same 1e-12
-        # window; the sign follows the value axis. This is reachable at
-        # 100 % influence on both sides, where dx/du is exactly 0 at the
-        # midpoint.
-        return _VERTICAL_SLOPE if dy_du >= 0.0 else -_VERTICAL_SLOPE
-    return dy_du / (dx_du * dt)
-
-
-def split_segment_influences(
-    t0: float,
-    t1: float,
-    v0: float,
-    v1: float,
-    out_ease: KeyframeEase,
-    in_ease: KeyframeEase,
-    t: float,
-) -> tuple[float, float, float, float]:
-    """Influences after splitting a BEZIER segment at `t`, as percentages.
-
-    De Casteljau subdivision of the segment's time handles, which is what
-    keeps the curve identical. Returns
-    `(left_out, new_in, new_out, right_in)`; measured on AE 2026, splitting
-    a 5 s 0->100 segment eased 0/75 on both sides at 2.5 s gives
-    `(75, 12.5, 12.5, 75)`.
-    """
-    dt = t1 - t0
-    if dt <= 0:
-        return (
-            out_ease.influence,
-            _DEFAULT_INFLUENCE,
-            _DEFAULT_INFLUENCE,
-            in_ease.influence,
-        )
-    cx1, cy1, cx2, cy2 = _ease_to_bezier_1d(t0, t1, v0, v1, out_ease, in_ease)
-    easing = _get_bezier_easing(cx1, cy1, cx2, cy2)
-    u = easing.parameter_at((t - t0) / dt)
-
-    def lerp(a: float, b: float) -> float:
-        return a + (b - a) * u
-
-    a = lerp(0.0, cx1)
-    b = lerp(cx1, cx2)
-    c = lerp(cx2, 1.0)
-    d = lerp(a, b)
-    e = lerp(b, c)
-    xs = lerp(d, e)
-
-    left_span = xs
-    right_span = 1.0 - xs
-    if left_span <= 1e-12 or right_span <= 1e-12:
-        return (
-            out_ease.influence,
-            _DEFAULT_INFLUENCE,
-            _DEFAULT_INFLUENCE,
-            in_ease.influence,
-        )
-    # An influence is a percentage of its own sub-span, and a long handle on
-    # a short half can exceed 100 - which AE cannot represent either. Clamp
-    # to the storable range; the curve then bends by whatever the clamp cost.
-    return (
-        _clamp_influence(a / left_span * 100.0),
-        _clamp_influence((xs - d) / left_span * 100.0),
-        _clamp_influence((e - xs) / right_span * 100.0),
-        _clamp_influence((1.0 - c) / right_span * 100.0),
-    )
-
-
-def _clamp_influence(value: float) -> float:
-    """Keep an influence inside the 0-100 % range the field holds.
-
-    Not AE's 0.1 % dialog minimum: splitting a segment whose far side has a
-    blank (0) influence leaves that side at 0 in AE's own files (AE 2026).
-    """
-    return min(max(value, 0.0), 100.0)
+    p0, p3 = (0.0, v0), (dt, v1)
+    p1, p2 = _value_handles(out_side, in_side, v0, v1, dt)
+    u = _t_on_axis([p0, p1, p2, p3], 0, x)
+    a, b, c = _lerp2(p0, p1, u), _lerp2(p1, p2, u), _lerp2(p2, p3, u)
+    d, e = _lerp2(a, b, u), _lerp2(b, c, u)
+    m = _lerp2(d, e, u)
+    return [
+        (_slope(p0, a), a[0] / m[0]),
+        (_slope(d, m), (m[0] - d[0]) / m[0]),
+        (_slope(m, e), (e[0] - m[0]) / (dt - m[0])),
+        (_slope(c, p3), (dt - c[0]) / (dt - m[0])),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -407,8 +287,8 @@ NORMALIZED_ARC_ACCURACY = float.fromhex("0x1.b7cdfd9d7bdbcp-38")
 # The fit's handle length for a two-sample run: 0.333333333333333, not 1/3 -
 # the value that reproduces AE's sampled positions.
 _FIT_THIRD = 0.333333333333333
-# A LINEAR side's handle on the distance curve, as a fraction of the span on
-# both axes: 0.16666666667, not 1/6, for the same reason.
+# A LINEAR side's handle on an ease curve, as a fraction of the span on both
+# axes: 0.16666666667, not 1/6, for the same reason.
 _LINEAR_HANDLE = 0.16666666667
 # Largest coordinate measured as is; a farther curve is fitted scaled down so
 # its squared chords stay finite.
@@ -418,6 +298,9 @@ _HUGE_COORDINATE = 1e150
 # the spline cache.
 _Curve = Tuple[Tuple[float, ...], ...]
 _Point2 = Tuple[float, float]
+# A temporal ease side, `(speed, influence)` with the influence a fraction of
+# the span, or `None` for a LINEAR side.
+_Side = Optional[Tuple[float, float]]
 
 
 class ArcMetric(NamedTuple):
@@ -820,25 +703,16 @@ def _distance_curve(
     (so it is not read: a LINEAR ease derives from the path's arc length).
     An overshooting handle is pulled back so the distance never reverses.
     """
-    if out_type == KeyframeInterpolationType.LINEAR:
-        out_handle = (duration * _LINEAR_HANDLE, distance * _LINEAR_HANDLE)
-    else:
+    out_side = None
+    if out_type != KeyframeInterpolationType.LINEAR:
         out_ease = kf_start.out_temporal_ease[0]
-        reach = duration * (out_ease.influence / 100.0)
-        out_handle = (reach, reach * (out_ease.speed / speed_divisor))
-    if in_type == KeyframeInterpolationType.LINEAR:
-        in_handle = (
-            duration - duration * _LINEAR_HANDLE,
-            distance - distance * _LINEAR_HANDLE,
-        )
-    else:
+        out_side = (out_ease.speed / speed_divisor, out_ease.influence / 100.0)
+    in_side = None
+    if in_type != KeyframeInterpolationType.LINEAR:
         in_ease = kf_end.in_temporal_ease[0]
-        reach = -(in_ease.influence / 100.0) * duration
-        in_handle = (
-            reach + duration,
-            reach * (in_ease.speed / speed_divisor) + distance,
-        )
-    return _non_decreasing([(0.0, 0.0), out_handle, in_handle, (duration, distance)])
+        in_side = (in_ease.speed / speed_divisor, in_ease.influence / 100.0)
+    p1, p2 = _value_handles(out_side, in_side, 0.0, distance, duration)
+    return _non_decreasing([(0.0, 0.0), p1, p2, (duration, distance)])
 
 
 def _spatial_distance(
@@ -1497,197 +1371,135 @@ def slerp_orientation(
     )
 
 
-def _lerp_points(
-    a: list[list[float]], b: list[list[float]], progress: float
-) -> list[list[float]]:
-    return [
-        [p[0] + (q[0] - p[0]) * progress, p[1] + (q[1] - p[1]) * progress]
-        for p, q in zip(a, b)
-    ]
+# AE treats a handle within this of its vertex as none when it splits a
+# segment, about 5.4e-4 (or a millionth of the coordinate when larger).
+_SPLIT_NEAR = 0.0005369186401367188
+
+# The side of the square a path is blended in, as box-relative points.
+_BLEND_RECT = (0.0, 0.0, 16.0, 16.0)
 
 
-def _lerp_point(
-    a: tuple[float, float], b: tuple[float, float], t: float
-) -> tuple[float, float]:
-    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+def _near(a: float, b: float) -> bool:
+    low, high = min(a, b), max(a, b)
+    if high < 0:
+        low, high = -high, -low
+    return max(high * 1e-6, _SPLIT_NEAR) > high - low
 
 
-# A cubic bezier segment: start, its out handle, the end's in handle, end.
-_Cubic = Tuple[
-    Tuple[float, float],
-    Tuple[float, float],
-    Tuple[float, float],
-    Tuple[float, float],
-]
+def _midpoint(a: Sequence[float], b: Sequence[float]) -> list[float]:
+    return [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
 
 
-def _split_cubic(cubic: _Cubic, t: float) -> tuple[_Cubic, _Cubic]:
-    """De Casteljau: the two halves of `cubic` either side of `t`.
+def _split_segment(
+    points: list[list[float]], segment: int, is_open: bool, tensions: list[float]
+) -> None:
+    """Add a vertex halfway along `segment`, by de Casteljau at 0.5.
 
-    `split_spatial_path` above is the same subdivision, but it speaks the
-    TANGENT representation and returns one side. Resampling chains splits
-    and wants both halves as control points, which is what this returns -
-    marshalling between the two costs more than the 6 lerps do.
+    A segment whose handles both sit on their vertices stays straight, the
+    new vertex getting no handles. A new RotoBezier tension is the mean of the
+    tensions on either side of the new vertex.
     """
-    p0, p1, p2, p3 = cubic
-    a = _lerp_point(p0, p1, t)
-    b = _lerp_point(p1, p2, t)
-    c = _lerp_point(p2, p3, t)
-    d = _lerp_point(a, b, t)
-    e = _lerp_point(b, c, t)
-    f = _lerp_point(d, e, t)
-    return (p0, a, d, f), (f, e, c, p3)
+    count = len(points)
+    i = segment * 3
+    p0, p1, p2 = points[i], points[i + 1], points[i + 2]
+    p3 = points[i + 3 if i + 3 != count else 0]
+    l1, m, r2 = _midpoint(p0, p1), _midpoint(p1, p2), _midpoint(p2, p3)
+    l2, r1 = _midpoint(l1, m), _midpoint(m, r2)
+    c = _midpoint(l2, r1)
+    five = [[_f4(x), _f4(y)] for x, y in (l1, l2, c, r1, r2)]
+    straight = (
+        _near(p0[0], p1[0])
+        and _near(p0[1], p1[1])
+        and _near(p3[0], p2[0])
+        and _near(p3[1], p2[1])
+    )
+    points[i + 1] = five[0]
+    points[i + 2] = five[4]
+    points[i + 2 : i + 2] = [five[2]] * 3 if straight else five[1:4]
+    if not tensions:
+        return
+    vertices = (len(points) + 1) // 3
+    new = segment + 1
+    after = new + 1
+    if after >= vertices:
+        after = new if is_open else 0
+    t_before = tensions[segment] if segment < len(tensions) else THIRD
+    t_after = tensions[after] if after < len(tensions) else THIRD
+    tensions.insert(min(new, len(tensions)), _blend(t_before, t_after, 0.5))
 
 
-def _subdivision_cuts(segment_count: int, target_count: int) -> list[list[float]]:
-    """Where AE cuts each segment to reach `target_count` segments.
-
-    After Effects bisects breadth-first: every segment once in path
-    order, then every half in that same order, and so on, stopping the
-    moment the counts match. Measured on AE 2026 over 22 source/target
-    pairs from 2 to 12 vertices, open and closed - the distribution
-    depends on the counts alone, not on either path's geometry (a target
-    of a completely different shape, and a source with even rather than
-    lopsided segments, both cut identically).
-    """
-    pieces = deque((index, 0.0, 1.0) for index in range(segment_count))
-    while len(pieces) < target_count:
-        index, start, end = pieces.popleft()
-        middle = (start + end) / 2.0
-        pieces.append((index, start, middle))
-        pieces.append((index, middle, end))
-    cuts: list[list[float]] = [[] for _ in range(segment_count)]
-    for index, start, _end in pieces:
-        if start > 0.0:
-            cuts[index].append(start)
-    for per_segment in cuts:
-        per_segment.sort()
-    return cuts
+def _pad_path(
+    points: list[list[float]], target: int, is_open: bool, tensions: list[float]
+) -> None:
+    """Split segments 0, 2, 4 and so on of the growing path, back to 0 past
+    its end, until `points` holds `target` points."""
+    next_segment = 0
+    for _ in range((target - len(points)) // 3):
+        segments = max(len(points) // 3 - (1 if is_open else 0), 0)
+        segment = next_segment if next_segment < segments else 0
+        _split_segment(points, segment, is_open, tensions)
+        next_segment = segment + 2
 
 
-def _resample_path(
-    vertices: list[list[float]],
-    in_tangents: list[list[float]],
-    out_tangents: list[list[float]],
-    closed: bool,
-    target: int,
-) -> tuple[list[list[float]], list[list[float]], list[list[float]]]:
-    """Add vertices to a path until it has `target` of them, shape intact.
-
-    The new vertices land where a de Casteljau split puts them, so the
-    outline is unchanged - only its parameterisation gains points.
-    """
-    count = len(vertices)
-    segment_count = count if closed else count - 1
-    if segment_count < 1:
-        # A one-vertex open path: nothing to subdivide, so it cannot be
-        # brought up to `target`. The caller checks the resulting length.
-        return vertices, in_tangents, out_tangents
-    cuts = _subdivision_cuts(segment_count, segment_count + target - count)
-
-    chain: list[_Cubic] = []
-    for index in range(segment_count):
-        tail = (index + 1) % count
-        start = (vertices[index][0], vertices[index][1])
-        end = (vertices[tail][0], vertices[tail][1])
-        out_t = out_tangents[index]
-        in_t = in_tangents[tail]
-        if not any(out_t) and not any(in_t):
-            # AE keeps a straight segment straight: the new vertices land
-            # on the line at the cut parameters and every handle stays
-            # zero. Splitting it as the degenerate cubic instead would put
-            # them at 0.15625 rather than 0.25 and hand each one a handle
-            # a quarter of the segment long (AE 2026).
-            bounds = [0.0, *cuts[index], 1.0]
-            for low, high in zip(bounds, bounds[1:]):
-                a = _lerp_point(start, end, low)
-                b = _lerp_point(start, end, high)
-                chain.append((a, a, b, b))
-            continue
-        cubic = (
-            start,
-            (start[0] + out_t[0], start[1] + out_t[1]),
-            (end[0] + in_t[0], end[1] + in_t[1]),
-            end,
-        )
-        consumed = 0.0
-        for cut in cuts[index]:
-            left, cubic = _split_cubic(cubic, (cut - consumed) / (1.0 - consumed))
-            chain.append(left)
-            consumed = cut
-        chain.append(cubic)
-
-    new_vertices = [[c[0][0], c[0][1]] for c in chain]
-    new_out = [[c[1][0] - c[0][0], c[1][1] - c[0][1]] for c in chain]
-    # Each piece's own IN handle, measured at the vertex it arrives at.
-    arriving = [[c[2][0] - c[3][0], c[2][1] - c[3][1]] for c in chain]
-    if closed:
-        # Every vertex starts a piece, so its IN handle comes from the
-        # piece before it - the last one wrapping around to vertex 0.
-        new_in = arriving[-1:] + arriving[:-1]
-    else:
-        # The open path's final vertex ends the last piece rather than
-        # starting one, so it is appended, and the first vertex keeps the
-        # original path's own leading handles.
-        new_vertices.append([chain[-1][3][0], chain[-1][3][1]])
-        new_out.append(list(out_tangents[-1]))
-        new_in = [list(in_tangents[0]), *arriving]
-    return new_vertices, new_in, new_out
+def _blend(a: float, b: float, progress: float) -> float:
+    return _f4(_f4(_f4(b - a) * progress) + a)
 
 
 def interpolate_shapes(start: Shape, end: Shape, progress: float) -> Shape | None:
-    """Blend two path values vertex by vertex.
+    """Blend two path values, as After Effects 2026 reports them, bit for bit.
 
-    Vertices and both tangent sets move linearly at `progress`; `closed`
-    is held at the left key's, as AE does. When the two keys hold
-    different vertex counts the shorter path is resampled up to the
-    longer one first, the way AE does it.
+    Each key is placed in a 16 x 16 square in float32, its box taken as the
+    bounds of its points. When the keys hold different vertex counts the
+    shorter path is split at segment midpoints first (`_pad_path`). The box
+    and the points blend as `a + (b - a) * progress` in float32, and the
+    result is stored relative to the square again. A RotoBezier mask's
+    tensions blend the same way, a key without them getting
+    `invent_tensions`, and the in-between is drawn from them when read. The
+    path is open only when both keys are.
 
-    `None` means "no blend is defined" - either path is empty, or the
-    shorter one has no segment to subdivide - and the caller holds the
-    left keyframe's value instead.
+    `None` means either path is empty, and the caller holds the left
+    keyframe's value instead.
     """
-    # The stored handles blend (what a new keyframe stores); a RotoBezier
-    # mask's drawn tangents are derived from the result instead.
-    verts_a = start.vertices
-    in_a, out_a = start._stored_tangents(-1), start._stored_tangents(1)
-    verts_b = end.vertices
-    in_b, out_b = end._stored_tangents(-1), end._stored_tangents(1)
-    if not verts_a or not verts_b:
+    if not start._points or not end._points:
         return None
-    # A RotoBezier mask draws the in-between with the keyframes' tensions
-    # blended at the same progress (measured on AE 2026); each key's come
-    # from its handles as stored, before any resampling.
-    tensions = (
-        (
-            keyframe_tensions(start._own_tensions(), in_a, out_a),
-            keyframe_tensions(end._own_tensions(), in_b, out_b),
-        )
-        if start._is_roto_bezier()
-        else None
+    paths = []
+    for shape in (start, end):
+        points = to_absolute(*shape._stored_geometry(), _BLEND_RECT)
+        tensions = [_f4(t) for t in shape._own_tensions()]
+        paths.append((bounds(points), points, tensions))
+    box_a, points_a, tensions_a = paths[0]
+    box_b, points_b, tensions_b = paths[1]
+    target = max(len(points_a), len(points_b))
+    _pad_path(points_a, target, not start.closed, tensions_a)
+    _pad_path(points_b, target, not end.closed, tensions_b)
+    p = _f4(progress)
+    box = [_blend(a, b, p) for a, b in zip(box_a, box_b)]
+    points = [
+        [_blend(a[0], b[0], p), _blend(a[1], b[1], p)]
+        for a, b in zip(points_a, points_b)
+    ]
+    relative_box, relative = to_relative(box, points, _BLEND_RECT)
+    shph = ShphChunk()
+    shph._flags = cast("ShphChunk", start._shph)._flags
+    shph.top_left_x, shph.top_left_y = relative_box[0], relative_box[1]
+    shph.bottom_right_x, shph.bottom_right_y = relative_box[2], relative_box[3]
+    shph.open = not start.closed and not end.closed
+    blended = Shape._from_binary(
+        _shph=shph,
+        _points=[ShapePoint(x=x, y=y) for x, y in relative],
+        _is_mask=start._is_mask,
+        _layer=start._layer,
+        _mask_path=start._mask_path,
     )
-    target = max(len(verts_a), len(verts_b))
-    if len(verts_a) < target:
-        verts_a, in_a, out_a = _resample_path(
-            verts_a, in_a, out_a, start.closed, target
-        )
-    elif len(verts_b) < target:
-        verts_b, in_b, out_b = _resample_path(verts_b, in_b, out_b, end.closed, target)
-    if len(verts_a) != len(verts_b):
-        # `_resample_path` could not reach the target: a one-vertex open
-        # path has no segment to subdivide.
-        return None
-    blended = Shape(
-        _lerp_points(verts_a, verts_b, progress),
-        _lerp_points(in_a, in_b, progress),
-        _lerp_points(out_a, out_b, progress),
-        closed=start.closed,
-    )
-    blended._mask_path = start._mask_path
-    if tensions is not None and len(tensions[0]) == len(tensions[1]) == len(verts_a):
-        blended._tensions = [
-            a + (b - a) * progress for a, b in zip(tensions[0], tensions[1])
-        ]
+    # The blend owns its points.
+    blended._detached = True
+    if start._is_roto_bezier():
+        vertices = len(points) // 3
+        if len(tensions_a) < vertices:
+            tensions_a = invent_tensions(points_a)
+        if len(tensions_b) < vertices:
+            tensions_b = invent_tensions(points_b)
+        blended._tensions = [_blend(a, b, p) for a, b in zip(tensions_a, tensions_b)]
     return blended
 
 
@@ -1767,24 +1579,6 @@ def _interpolate_color(
     return [v0[d] + (v1[d] - v0[d]) * progress for d in range(len(v0))]
 
 
-# The fraction of the chord a LINEAR side's handle spans in AE, not exactly
-# 1 / 6.
-_LINEAR_HANDLE = 0.16666666667
-
-
-def _stored_ease(ease: KeyframeEase, speed_factor: float) -> tuple[float, float]:
-    """`(speed, influence)` of `ease` in the file's units, the speed per
-    stored value unit and the influence as a fraction."""
-    data = ease._kf_data
-    if data is None:
-        return ease.speed / speed_factor, ease.influence / 100.0
-    speed = getattr(data, f"{ease._direction}_speed")
-    influence = getattr(data, f"{ease._direction}_influence")
-    if isinstance(speed, list):
-        return speed[ease._dimension_index], influence[ease._dimension_index]
-    return speed, influence
-
-
 def _interpolate_numeric(
     kf_left: Keyframe,
     kf_right: Keyframe,
@@ -1824,31 +1618,23 @@ def _interpolate_numeric(
     result: list[float] = []
     for d, (v0, v1) in enumerate(zip(start, end)):
         if d in inert_dimensions:
-            # AE leaves an inert dimension alone: a 2-D layer's Scale Z
-            # reads exactly 100 across a segment whose live X and Y bow.
-            # (AE also refuses to STORE any other Z there, so the two
-            # keyframes always agree.)
+            # AE leaves an inert dimension alone. A 2-D layer's Scale Z
+            # reads exactly 100 across a segment whose live X and Y bow, and
+            # AE refuses to store any other Z there, so both keys agree.
             result.append(v0)
             continue
         if not out_eases and not in_eases:
             result.append((v1 - v0) * ratio + v0)
             continue
+        out_side = None
         if out_eases:
-            speed, influence = _stored_ease(
-                out_eases[d] if d < len(out_eases) else out_eases[0], speed_factor
-            )
-            reach = dt * influence
-            p1 = (reach, reach * speed + v0)
-        else:
-            p1 = (dt * _LINEAR_HANDLE, (v1 - v0) * _LINEAR_HANDLE + v0)
+            out_ease = out_eases[d] if d < len(out_eases) else out_eases[0]
+            out_side = out_ease._stored(speed_factor)
+        in_side = None
         if in_eases:
-            speed, influence = _stored_ease(
-                in_eases[d] if d < len(in_eases) else in_eases[0], speed_factor
-            )
-            reach = -influence * dt
-            p2 = (reach + dt, reach * speed + v1)
-        else:
-            p2 = (dt - dt * _LINEAR_HANDLE, v1 - (v1 - v0) * _LINEAR_HANDLE)
+            in_ease = in_eases[d] if d < len(in_eases) else in_eases[0]
+            in_side = in_ease._stored(speed_factor)
+        p1, p2 = _value_handles(out_side, in_side, v0, v1, dt)
         if v0 == p1[1] == p2[1] == v1:
             result.append(v0)
             continue
@@ -1977,9 +1763,9 @@ def interpolate_keyframes(
             return slerp_orientation(v0, v1, progress)
 
     # A LINEAR side is a handle on the chord, so a LINEAR out side facing an
-    # EASED in side still gets that ease (measured on AE 2026: Opacity
-    # 0->100 over 2 s with a LINEAR out and a 90 % influence in side reaches
-    # 87.5 at t=1, where a lerp gives 50).
+    # EASED in side still gets that ease. Measured on AE 2026, Opacity 0 to
+    # 100 over 2 s with a LINEAR out and a 90 % influence in side reaches
+    # 87.5 at t=1, where a lerp gives 50.
     if out_type in (
         KeyframeInterpolationType.BEZIER,
         KeyframeInterpolationType.LINEAR,

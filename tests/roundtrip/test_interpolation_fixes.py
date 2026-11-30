@@ -379,3 +379,70 @@ class TestAddKeyPreservesTheCurve:
         prop.remove_key(index)
 
         assert [prop.value_at_time(t) for t in times] == pytest.approx(before, abs=1e-6)
+
+
+class TestBezierSplitStoresTheSidesAfterEffectsStores:
+    """`add_key` in an eased Rotation segment from 0 to 100 stores the
+    `(speed, influence)` AE 2026 `addKey` stores in the same segment, read
+    from the file AE saved. The left key's out side, the new key's sides and
+    the right key's in side, in the file's units."""
+
+    def _rotation(
+        self,
+        duration: float,
+        out_ease: tuple[float, float],
+        in_ease: tuple[float, float],
+        out_linear: bool = False,
+    ):
+        _app, comp = _new_comp()
+        layer = comp.add_solid([1, 0, 0], "L", 100, 100, 1.0)
+        rot = layer.property("Transform").property("Rotation")
+        rot.set_value_at_time(0.0, 0.0)
+        rot.set_value_at_time(duration, 100.0)
+        for kf in rot.keyframes:
+            kf.in_interpolation_type = KeyframeInterpolationType.BEZIER
+            kf.out_interpolation_type = KeyframeInterpolationType.BEZIER
+        rot.keyframes[0].out_temporal_ease = [KeyframeEase(*out_ease)]
+        rot.keyframes[1].in_temporal_ease = [KeyframeEase(*in_ease)]
+        if out_linear:
+            rot.keyframes[0].out_interpolation_type = KeyframeInterpolationType.LINEAR
+        return rot
+
+    @staticmethod
+    def _sides(rot) -> list[tuple[float, float]]:
+        k0, k1, k2 = rot.keyframes
+        return [
+            k0.out_temporal_ease[0]._stored(1.0),
+            k1.in_temporal_ease[0]._stored(1.0),
+            k1.out_temporal_ease[0]._stored(1.0),
+            k2.in_temporal_ease[0]._stored(1.0),
+        ]
+
+    def test_linear_side_turns_into_its_chord_handle(self) -> None:
+        rot = self._rotation(4.0, (0.0, 33.0), (0.0, 70.0), out_linear=True)
+        # The 70 % as AE stored it in that file.
+        rot.keyframes[1].in_temporal_ease[0]._store(0.0, 0.7000000000000001)
+        rot.add_key(2.0)
+        assert self._sides(rot) == [
+            (25.0, 0.23149891803229328),
+            (22.523649776644127, 0.5691572133706317),
+            (22.523649776644106, 0.25036744246760056),
+            (0.0, 0.4277045442838141),
+        ]
+
+    def test_influence_above_100_is_kept(self) -> None:
+        rot = self._rotation(2.0, (0.0, 90.0), (0.0, 90.0))
+        rot.add_key(0.6)
+        assert self._sides(rot) == [
+            (0.0, 0.44631904725317206),
+            (26.978739685819228, 0.23278796568976345),
+            (26.978739685819235, 0.5708315197612233),
+            (0.0, 1.0944422289485765),
+        ]
+
+    def test_vertical_split_point_stores_no_ease(self) -> None:
+        """AE stores speed 0 and influence 0 on the new key, which changes
+        the curve."""
+        rot = self._rotation(2.0, (0.0, 100.0), (0.0, 100.0))
+        rot.add_key(1.0)
+        assert self._sides(rot) == [(0.0, 1.0), (0.0, 0.0), (0.0, 0.0), (0.0, 1.0)]

@@ -29,7 +29,12 @@ from attrs import fields
 from py_aep import Application, Project
 from py_aep import parse as _parse_aep
 from py_aep.binary.chunk import write_aep
-from py_aep.binary.utils import find_by_list_type, find_by_type
+from py_aep.binary.utils import (
+    filter_by_list_type,
+    find_by_list_type,
+    find_by_type,
+    recursive_find,
+)
 
 if TYPE_CHECKING:
     from py_aep.models.items.composition import CompItem
@@ -111,6 +116,19 @@ def project_bytes(project: Project) -> bytes:
     buf = io.BytesIO()
     write_aep(buf, project._rifx, project._xmp)
     return buf.getvalue()
+
+
+def custom_view_positions(item_chunks: list) -> list[list[float]]:
+    """The stored Position of each Custom View layer of a composition."""
+    positions = []
+    for view in filter_by_list_type(chunks=item_chunks, list_type="CLay"):
+        for group in recursive_find(view.chunks, list_type="tdgp"):
+            for index, chunk in enumerate(group.chunks):
+                if chunk.chunk_type == "tdmn" and chunk.value == "ADBE Position":
+                    stream = group.chunks[index + 1]
+                    cdat = recursive_find(stream.chunks, chunk_type="cdat")[0]
+                    positions.append(cdat.values[:3])
+    return positions
 
 
 @lru_cache(maxsize=None)

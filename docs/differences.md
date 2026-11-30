@@ -212,6 +212,11 @@ lands somewhere else (a 150 % solid starting at 0 with its out point at
 45 s ends at 48 s after `inPoint = 2`). Set `out_point` after `in_point` to
 place both ends.
 
+## Text Line Breaks
+
+`TextDocument.text` separates lines with `\n`, where ExtendScript uses `\r`.
+Writing `\n`, `\r` or `\r\n` stores the `\r` After Effects expects.
+
 ## Convenience Access Properties
 
 ### Project
@@ -404,6 +409,10 @@ degenerate value and silently misbehaves, py_aep raises instead:
   duration is recomputed), and keeps the duration once the span is custom.
 - **Booleans**: AE coerces any truthy value, so `"no"` becomes `True`.
   py_aep boolean attributes and settings accept only `True` / `False`.
+- **`None` values**: AE takes `setValue(null)` as 0 and `setValueAtTime(t,
+  null)` as a key at 0 (Opacity, AE 2026). py_aep raises `TypeError` on
+  `Property.value = None`, and on a `None` keyframe value for a numeric
+  property.
 
 ## Approximated Runtime Behaviors
 

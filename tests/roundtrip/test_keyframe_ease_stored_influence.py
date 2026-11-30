@@ -80,12 +80,12 @@ def test_user_values_keep_the_range() -> None:
         ease.influence = 104.626
 
 
-def test_add_key_beside_a_stored_over_100(over_100: Property) -> None:
+def test_add_key_beside_a_stored_over_100_keeps_the_curve(over_100: Property) -> None:
+    """AE 2026 `addKey` stores a split side above 100 % as it comes out (a
+    segment eased 90 % on both sides, split at 0.3 of its span, gives
+    109.44 %), so the curve stays as it was."""
+    times = [i * 0.25 for i in range(25)]
+    before = [over_100.value_at_time(t) for t in times]
     over_100.add_key(1.5)
-    influences = [
-        ease.influence
-        for key in over_100.keyframes
-        for ease in (*key.in_temporal_ease, *key.out_temporal_ease)
-    ]
-    assert len(influences) == 8
-    assert max(influences) <= 104.626 + 1e-9
+    assert [over_100.value_at_time(t) for t in times] == pytest.approx(before, abs=1e-9)
+    assert over_100.keyframes[2].in_temporal_ease[0].influence > 104.626

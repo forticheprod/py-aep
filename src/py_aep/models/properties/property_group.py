@@ -617,8 +617,8 @@ class PropertyGroup(PropertyBase):
     ) -> dict[str, tuple[Any, Any]] | None:
         """Comp-dependent default values for synthesized children.
 
-        Camera Zoom and Focus Distance default to AE's 50mm-lens zoom
-        (`default_camera_zoom`), a value the static spec table cannot
+        Camera Zoom and Focus Distance default to the 50mm-lens zoom
+        `default_camera_zoom` gives, a value the static spec table cannot
         express. Returns `None` for groups with no comp-dependent defaults.
         """
         if self.match_name != "ADBE Camera Options Group":

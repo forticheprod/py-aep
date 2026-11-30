@@ -93,6 +93,8 @@ def _clear_mask_references(mask: PropertyBase) -> None:
         if tdli is None or tdli.value != mask_id:
             continue
         tdli.value = 0
+        if prop.match_name == "ADBE Text Path":
+            prop._reset_text_path_options()
         if not prop.expression:
             prop._revert_to_synthetic()
 
@@ -583,9 +585,11 @@ class PropertyBase:
         # Remove from model list
         parent.properties.remove(child)
 
-        # Find chunk insertion point: before the target property's span
+        # The chunks go before the target property's span, or after the last
+        # one, which keeps the group's end marker last
         if new_index >= len(parent.properties):
-            parent_tdgp.chunks.extend(chunk_span)
+            _, last_end = parent.properties[-1]._find_chunk_span(parent_tdgp)
+            parent_tdgp.chunks[last_end:last_end] = chunk_span
             parent.properties.append(child)
         else:
             target = parent.properties[new_index]

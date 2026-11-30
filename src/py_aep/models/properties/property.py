@@ -27,10 +27,9 @@ from py_aep.resolvers.interpolation import (
     motion_path_direction,
     motion_path_length,
     roving_keyframe_times,
-    segment_value_slope,
     spatial_location,
-    split_segment_influences,
     split_spatial_path,
+    split_temporal_segment,
 )
 
 from ...ae_version import get_head
@@ -102,6 +101,7 @@ from .overrides import (
     _ISSPATIAL_OVERRIDES,
     _NAME_OVERRIDES,
     _PLACEHOLDER_UNBOUNDED,
+    _TEXT_PATH_OPTIONS,
     _UNBOUNDED_MATCH_NAMES,
 )
 from .parallel import (
@@ -226,7 +226,11 @@ _NUMERIC_VALUE_TYPES: set[PropertyValueType] = {
 # the type inferred for other properties reads BOOLEAN for plain scalars,
 # and a shape's Star Points of 5.5 reports 5.5 (AE 2026).
 _ROUNDED_CONTROL_TYPES = frozenset(
-    {PropertyControlType.BOOLEAN, PropertyControlType.ENUM}
+    {
+        PropertyControlType.BOOLEAN,
+        PropertyControlType.ENUM,
+        PropertyControlType.INTEGER,
+    }
 )
 
 
@@ -386,13 +390,14 @@ def _values_equal(a: Any, b: Any) -> bool:
 
 
 def _round_half_up(value: Any) -> Any:
-    """A checkbox / popup value as After Effects reports it.
+    """A checkbox, popup or integer slider value as After Effects reports it.
 
     AE stores what it is given (a float32 0.6 for `setValue(0.6)`) but
-    reports checkbox and popup values rounded half up: 0.4 -> 0, 0.5 -> 1,
-    1.5 -> 2, -0.5 -> 0 (AE 2026: Puppet On Transparent, Gaussian Blur
-    Repeat Edge Pixels, a Checkbox Control and Blur Dimensions; static
-    values, keyframes and `valueAtTime` alike).
+    reports checkbox, popup and integer slider values rounded half up:
+    0.4 -> 0, 0.5 -> 1, 1.5 -> 2, -0.5 -> 0, -0.75 -> -1 (AE 2026: Puppet On
+    Transparent, Gaussian Blur Repeat Edge Pixels, a Checkbox Control, Blur
+    Dimensions, the integer sliders of Median and Card Dance; static values,
+    keyframes and `valueAtTime` alike).
     """
     return float(math.floor(value + 0.5)) if isinstance(value, float) else value
 
@@ -503,6 +508,9 @@ class Property(PropertyBase):
     # common keys first and the rare ones only when they have a value.
     _expression_utf8: Utf8Chunk | ExprChunk | None = None
     _tdpi: S4Chunk | None = None
+    # A layer effect param that defaults to the layer the effect is on,
+    # rather than to none.
+    _default_layer_is_owner: bool = False
     _dimensions_separated: bool | None = None
     _expression_enabled: bool | None = None
     _expression: str | None = None
@@ -803,13 +811,13 @@ class Property(PropertyBase):
             prop._hint_bounds = spec.hint_bounds
         if spec.bound_chunks is not None:
             prop._bound_chunks_hint = spec.bound_chunks
-        else:
-            prop._bound_chunks_hint = (
-                (spec.min_value is not None or spec.max_value is not None)
-                and not spec.integer
-                and not spec.color
-                and not spec.is_spatial
-            )
+        elif (
+            (spec.min_value is not None or spec.max_value is not None)
+            and not spec.integer
+            and not spec.color
+            and not spec.is_spatial
+        ):
+            prop._bound_chunks_hint = True
 
         return prop
 
@@ -873,9 +881,10 @@ class Property(PropertyBase):
         self._tduM = _tduM
         self._composition = _composition
         self._can_vary_over_time = can_vary_over_time
-        # Whether AE writes tdum/tduM placeholder bounds for this property
-        # when materialized. Set from the synthesis spec in `_new`.
-        self._bound_chunks_hint = False
+        # Whether AE writes tdum/tduM bounds for this property when
+        # materialized, set from the synthesis spec in `_new`. `None` leaves
+        # it to the property's kind, `False` writes none.
+        self._bound_chunks_hint: bool | None = None
         # The tdum/tduM values AE writes at materialization (UI slider
         # hints), set from `PropSpec.hint_bounds` in `_new`; `None` keeps the
         # family behavior in `_ensure_bound_chunks`.
@@ -1290,13 +1299,15 @@ class Property(PropertyBase):
         for bounded scalar properties (percentage coefficients, position
         followers, time remap).
 
-        After Effects writes these `[0.0]` placeholder bounds for such
-        properties and rejects the materialized property ("missing data
+        After Effects writes the property's own min and max there, 0 for a
+        side it does not bound, or the UI slider hints of the spec's
+        `hint_bounds`, and rejects the materialized property ("missing data
         in file") when they are absent. Spatial (Position, Anchor Point),
-        unbounded 1D (Rotation), integer and color properties do not
-        need them.
+        angle (Rotation), integer and color properties do not need them.
         """
         if self._tdum is not None or self._tduM is not None:
+            return
+        if self._bound_chunks_hint is False:
             return
         if self._hint_bounds is not None:
             # Layer Styles scalars: AE writes the UI slider hints (not the
@@ -1360,18 +1371,22 @@ class Property(PropertyBase):
         # bounds, and AE 2026 materializing a Slider Control writes 0 / 100).
         # AE reads neither back: the bounds ExtendScript reports come from
         # the effect's definition.
-        slider_low = self._slider_min if effect_bounded else None
-        slider_high = self._slider_max if effect_bounded else None
+        bounds: list[Any]
+        if effect_bounded:
+            bounds = [self._slider_min, self._slider_max]
+        else:
+            bounds = [self._min_value_fallback, self._max_value_fallback]
+        values = [0.0 if b is None or b is _UNSET else float(b) for b in bounds]
         self._tdbs.chunks.append(
             TdumChunk(
                 chunk_type="tdum",
-                values=[0.0 if slider_low is None else slider_low],
+                values=[values[0]],
             )
         )
         self._tdbs.chunks.append(
             TdumChunk(
                 chunk_type="tduM",
-                values=[0.0 if slider_high is None else slider_high],
+                values=[values[1]],
             )
         )
 
@@ -1647,7 +1662,7 @@ class Property(PropertyBase):
         # 3. Effect point (0-1 fraction -> pixel coordinates)
         if isinstance(raw, list) and len(raw) >= 2:
             raw = self._apply_effect_scale(raw)
-        # 4. Checkbox / popup: reported rounded, stored as given
+        # 4. Checkbox / popup / integer slider, reported rounded and stored as given
         if self._property_control_type in _ROUNDED_CONTROL_TYPES:
             raw = _round_half_up(raw)
         return raw
@@ -1656,8 +1671,8 @@ class Property(PropertyBase):
         """A cached value (one the setter or synthesis stored) as AE reports
         it, as `_resolve_value` does for a stored one: a 2-D layer's Scale Z
         is 100 whatever was written (AE 2026 stores the 40 of
-        `setValue([50, 60, 40])` and reports `[50, 60, 100]`), a checkbox or
-        popup value is rounded."""
+        `setValue([50, 60, 40])` and reports `[50, 60, 100]`), a checkbox,
+        popup or integer slider value is rounded."""
         if isinstance(value, list):
             if self._scale_z_override is not None and len(value) >= 3:
                 value[2] = self._scale_z_override
@@ -1838,6 +1853,36 @@ class Property(PropertyBase):
                 f"are read-only: py-aep does not write them back"
             )
 
+    def _is_pathless_text_option(self) -> bool:
+        """`True` for a text path option while its layer has no path."""
+        if self.match_name not in _TEXT_PATH_OPTIONS:
+            return False
+        path = cast("PropertyGroup", self.parent_property)["ADBE Text Path"]
+        return not cast("Property", path).value
+
+    def _reject_pathless_text_write(self) -> None:
+        """Refuse a value or a key on a text path option while the layer has
+        no path, which AE 2026 refuses as a hidden property.
+
+        Raises:
+            ValueError: If this is a text path option of a layer with no path.
+        """
+        if self._is_pathless_text_option():
+            raise ValueError(f"{self.match_name!r} is hidden without a text path")
+
+    def _reset_text_path_options(self) -> None:
+        """Drop the text path options back to unstored defaults, as AE 2026
+        does when this Path is set to none or its mask is deleted."""
+        for child in cast("PropertyGroup", self.parent_property).properties:
+            prop = cast("Property", child)
+            if prop.match_name not in _TEXT_PATH_OPTIONS or prop._tdbs.synthetic:
+                continue
+            prop.remove_all_keys()
+            prop._clear_expression()
+            if prop.default_value is not None:
+                prop._cache_value(prop.default_value)
+            prop._revert_to_synthetic()
+
     @property
     def default_value(self) -> Any:
         """The default value of the property."""
@@ -1891,7 +1936,10 @@ class Property(PropertyBase):
 
     @value.setter
     def value(self, value: _ValueType) -> None:
+        if value is None:
+            raise TypeError(f"{self.match_name!r} value cannot be None")
         self._reject_curves_write()
+        self._reject_pathless_text_write()
         if self._separation_followers() is not None:
             raise ValueError(
                 f"cannot set the value of {self.match_name!r} while its "
@@ -1911,6 +1959,13 @@ class Property(PropertyBase):
                 return comp._layer_id_to_index.get(layer_id, -1) + 1
         if self._property_value_type == PropertyValueType.MASK_INDEX:
             return self._mask_index()
+        if (
+            self._no_value
+            and self.property_value_type == PropertyValueType.NO_VALUE
+            and self._parallel_kind() is None
+        ):
+            # Its cdat bytes are not a value.
+            return None
         separated = self._separated_value()
         if separated is not None:
             return separated
@@ -1979,10 +2034,6 @@ class Property(PropertyBase):
         # to the backing chunks via their own descriptors. Plain numeric/list
         # values have no write-through, so a value read, mutated in place, and
         # re-assigned must still be written to the cdat chunk.
-        if value is None and self._parallel_kind() is SHAPE_KIND:
-            # A fresh mask caches no value, so the identity shortcut below
-            # would swallow `None` instead of rejecting it.
-            _validate_value(self, value)
         if value is self._value and not isinstance(value, (int, float, list)):
             return
         if self.keyframes:
@@ -1994,6 +2045,9 @@ class Property(PropertyBase):
                 "Use set_value_at_time() instead."
             )
         _validate_value(self, value)
+        kind = self._parallel_kind()
+        if kind is not None:
+            value = kind.coerce(value)
         if self._unstored_mask_path() and _same_path(cast("Shape", value), self.value):
             # AE 2026 writes no path for a fresh mask set to the rectangle it
             # already reports (`maskPath.setValue(maskPath.value)` saves the
@@ -2029,6 +2083,8 @@ class Property(PropertyBase):
             index = int(value) if isinstance(value, (int, float)) else 0
             tdli = cast("S4Chunk", self._tdli_chunk())
             tdli.value = ids[index - 1] if index and ids is not None else index
+            if not index and self.match_name == "ADBE Text Path":
+                self._reset_text_path_options()
             return
         if self.property_value_type == PropertyValueType.LAYER_INDEX:
             # The layer's id lives in the `tdpi` chunk _ensure_materialized
@@ -2039,6 +2095,13 @@ class Property(PropertyBase):
             self._tdpi.value = comp.layers[index - 1].id if index else 0
             return
         self._write_cdat(value)
+        # The file holds doubles, so an int written reads back a float.
+        if isinstance(value, list):
+            value = [float(v) for v in value]
+        elif isinstance(value, int):
+            value = float(value)
+        if kind is not None:
+            kind.write_static(self, value)
         self._cache_written(value)
 
     def _cache_value(self, value: _ValueType) -> None:
@@ -2064,9 +2127,10 @@ class Property(PropertyBase):
         footage, solid or precomp layer's Anchor Point, stored normalized
         against its source: [30, 40] on a 200x100 solid reads [60, 40] once
         the solid is 400 wide, and [60, 80] after `replaceSource` with a
-        400x200 one (AE 2026).
+        400x200 one (AE 2026). Nor a colour's, which AE reports in float32
+        at once, 0.12345679104328 for 0.123456789 (AE 2026).
         """
-        if self._cdat is not None and self._effect_scale is not None:
+        if self._cdat is not None and (self._effect_scale is not None or self._color):
             self._value = None
         else:
             self._value = _own_list(value)
@@ -2825,6 +2889,12 @@ class Property(PropertyBase):
 
         if self._no_value:
             pvt = PropertyValueType.NO_VALUE
+            # A one-dimension stream with the no-value bit holds no number,
+            # whatever its vector or integer bits say. ExtendScript reports
+            # NO_VALUE for Puppet outlines, gradients and Media Replacement
+            # slots.
+            if not self._color and self.dimensions <= 1:
+                return pct, pvt
         if self._color:
             pct = PropertyControlType.COLOR
             pvt = PropertyValueType.COLOR
@@ -3008,9 +3078,14 @@ class Property(PropertyBase):
         if self.match_name == "ADBE Text Document" and self.value is not None:
             return True
         # NO_VALUE (button/separator/group header) properties inside effects
-        # are always reported as modified in ExtendScript.
-        if self.property_value_type == PropertyValueType.NO_VALUE:
-            return self._is_in_effect()
+        # are always reported as modified in ExtendScript, and so are stored
+        # ones elsewhere (Media Replacement cache entries). A gradient
+        # compares its value.
+        if (
+            self.property_value_type == PropertyValueType.NO_VALUE
+            and self._parallel_kind() is None
+        ):
+            return self._is_in_effect() or not self._tdbs.synthetic
         # Mask reference properties that exist in the binary are always
         # modified - their presence indicates user interaction even when
         # the value is 0 (no mask).  Synthesized default slots (synthetic)
@@ -3294,9 +3369,13 @@ class Property(PropertyBase):
         if not base or not math.isfinite(time):
             return self._layer_time_from_comp(time)
         ticks = int(base)
-        snapped = Fraction(math.floor(time * base + 0.5), ticks)
-        layer = self._containing_layer._exact_layer_time(snapped)
-        return math.floor(layer * ticks + Fraction(1, 2)) / base
+        try:
+            snapped = Fraction(math.floor(time * base + 0.5), ticks)
+            layer = self._containing_layer._exact_layer_time(snapped)
+            return math.floor(layer * ticks + Fraction(1, 2)) / base
+        except OverflowError:
+            # A time too large for the tick grid lies beyond every keyframe.
+            return self._layer_time_from_comp(time)
 
     def _clamp_to_range(self, value: Any) -> Any:
         """Clamp an evaluated numeric value to the property's range.
@@ -3647,6 +3726,7 @@ class Property(PropertyBase):
                 value to keyframe.
         """
         self._reject_curves_write()
+        self._reject_pathless_text_write()
         return self._add_key(time)
 
     def _add_key(self, time: float, value: Any = _USE_VALUE) -> int:
@@ -3733,19 +3813,18 @@ class Property(PropertyBase):
 
         Rules, one per segment type:
 
-        - BEZIER: the new key takes the curve's slope at that time, and the
-          influences come from a De Casteljau split of the time handles
-          (a 5 s 0->100 segment eased 0/75 both sides, split at 2.5 s, gives
-          speed 80 and influences 75 / 12.5 / 12.5 / 75).
+        - BEZIER: a De Casteljau split of the curve sets the new key's sides
+          and the facing sides of its neighbours (`_split_bezier`). A 5 s
+          0->100 segment eased 0/75 both sides, split at 2.5 s, gives speed
+          80 and influences 75 / 12.5 / 12.5 / 75.
         - LINEAR: the new key and both facing neighbour handles take the
           segment's slope with AE's default influence.
         - HOLD: speed 0 with the default influence; the value is held either
           way.
         - LINEAR on one side, BEZIER on the other: AE turns the LINEAR side
-          into the BEZIER handle it already is (the segment slope at the
-          default influence) and splits the segment as BEZIER, so the new
-          key and both facing sides come out BEZIER and the curve is kept
-          (measured on AE 2026 in both orders).
+          into the BEZIER handle it already is, on the chord, and splits the
+          segment as BEZIER, so the new key and both facing sides come out
+          BEZIER and the curve is kept (measured on AE 2026 in both orders).
 
         `set_value` is for `set_value_at_time`, which seeds a value of its
         own: AE leaves a key it adds that way into a LINEAR segment with a
@@ -3825,52 +3904,88 @@ class Property(PropertyBase):
             # where the path was at its time.
             split_at = self._motion_path_parameter(idx, t)
 
-        for d in range(n_ease):
-            v0, v1 = pairs[d] if d < len(pairs) else pairs[0]
-            o_ease = prev_out[d] if d < len(prev_out) else prev_out[0]
-            i_ease = next_in[d] if d < len(next_in) else next_in[0]
-            if mixed:
-                # The LINEAR side as the BEZIER handle it is: the slope of
-                # the whole segment (not of its first half - the new key is
-                # already linked) at the default influence.
-                as_bezier = KeyframeEase((v1 - v0) / (t1 - t0), _DEFAULT_INFLUENCE)
-                if linear_out:
-                    o_ease = as_bezier
+        if out_type == KeyframeInterpolationType.BEZIER:
+            self._split_bezier(
+                idx,
+                prev_out,
+                next_in,
+                pairs[0][1] if self._color or spatial else None,
+                mixed and linear_out,
+                mixed and not linear_out,
+            )
+        else:
+            for d in range(n_ease):
+                v0, v1 = pairs[d] if d < len(pairs) else pairs[0]
+                o_ease = prev_out[d] if d < len(prev_out) else prev_out[0]
+                i_ease = next_in[d] if d < len(next_in) else next_in[0]
+                if out_type == KeyframeInterpolationType.HOLD:
+                    slope = 0.0
+                    infl = (o_ease.influence, _DEFAULT_INFLUENCE, _DEFAULT_INFLUENCE)
+                    infl_next = i_ease.influence
+                    o_speed, i_speed = o_ease.speed, i_ease.speed
                 else:
-                    i_ease = as_bezier
-            if out_type == KeyframeInterpolationType.HOLD:
-                slope = 0.0
-                infl = (o_ease.influence, _DEFAULT_INFLUENCE, _DEFAULT_INFLUENCE)
-                infl_next = i_ease.influence
-                o_speed, i_speed = o_ease.speed, i_ease.speed
-            elif out_type == KeyframeInterpolationType.LINEAR:
-                slope = (v1 - v0) / (t1 - t0)
-                infl = (_DEFAULT_INFLUENCE, _DEFAULT_INFLUENCE, _DEFAULT_INFLUENCE)
-                infl_next = _DEFAULT_INFLUENCE
-                o_speed = i_speed = slope
-            else:
-                slope = segment_value_slope(t0, t1, v0, v1, o_ease, i_ease, t)
-                lo, ni, no, ri = split_segment_influences(
-                    t0, t1, v0, v1, o_ease, i_ease, t
-                )
-                infl = (lo, ni, no)
-                infl_next = ri
-                o_speed, i_speed = o_ease.speed, i_ease.speed
-            # Detached: a stored influence above 100 carries through.
-            left_out.append(KeyframeEase._detached(o_speed, infl[0]))
-            new_in.append(KeyframeEase._detached(slope, infl[1]))
-            new_out.append(KeyframeEase._detached(slope, infl[2]))
-            right_in.append(KeyframeEase._detached(i_speed, infl_next))
-
-        # Raw writes: the public setters also switch a side to BEZIER, and a
-        # LINEAR segment's keys stay LINEAR with the slope stored.
-        kf._apply_ease(new_in, "in")
-        kf._apply_ease(new_out, "out")
-        prev_kf._apply_ease(left_out, "out")
-        next_kf._apply_ease(right_in, "in")
+                    slope = (v1 - v0) / (t1 - t0)
+                    infl = (_DEFAULT_INFLUENCE, _DEFAULT_INFLUENCE, _DEFAULT_INFLUENCE)
+                    infl_next = _DEFAULT_INFLUENCE
+                    o_speed = i_speed = slope
+                # Detached: a stored influence above 100 carries through.
+                left_out.append(KeyframeEase._detached(o_speed, infl[0]))
+                new_in.append(KeyframeEase._detached(slope, infl[1]))
+                new_out.append(KeyframeEase._detached(slope, infl[2]))
+                right_in.append(KeyframeEase._detached(i_speed, infl_next))
+            # Raw writes: the public setters also switch a side to BEZIER,
+            # and a LINEAR segment's keys stay LINEAR with the slope stored.
+            kf._apply_ease(new_in, "in")
+            kf._apply_ease(new_out, "out")
+            prev_kf._apply_ease(left_out, "out")
+            next_kf._apply_ease(right_in, "in")
 
         if split_at is not None:
             self._split_motion_path(prev_kf, kf, next_kf, split_at)
+
+    def _split_bezier(
+        self,
+        idx: int,
+        out_eases: list[KeyframeEase],
+        in_eases: list[KeyframeEase],
+        distance: float | None,
+        out_linear: bool,
+        in_linear: bool,
+    ) -> None:
+        """Store the sides that split the BEZIER segment the key at `idx` was
+        added in (`split_temporal_segment`).
+
+        AE 2026 splits in the file's units and stores the sides as they come
+        out, an influence above 100 % included. `distance` is the length of
+        a colour or spatial segment in its reported speed units, `None` for
+        a numeric one. A LINEAR side turning BEZIER is the chord handle.
+        """
+        prev_kf, kf, next_kf = self.keyframes[idx - 1 : idx + 2]
+        factor = kf._speed_unit_factor()
+        timebase = prev_kf._timebase
+        dt = float(next_kf.time_units - prev_kf.time_units) / timebase
+        x = float(kf.time_units - prev_kf.time_units) / timebase
+        raw0 = prev_kf._raw_value
+        raw1 = next_kf._raw_value
+        sides = []
+        for d in range(min(len(out_eases), len(in_eases)) or 1):
+            if distance is not None:
+                v0, v1 = 0.0, distance / factor
+            elif isinstance(raw0, list) and isinstance(raw1, list):
+                v0, v1 = raw0[d], raw1[d]
+            else:
+                v0, v1 = cast("float", raw0), cast("float", raw1)
+            out_side = None
+            if not out_linear:
+                out_side = out_eases[min(d, len(out_eases) - 1)]._stored(factor)
+            in_side = None
+            if not in_linear:
+                in_side = in_eases[min(d, len(in_eases) - 1)]._stored(factor)
+            sides.append(split_temporal_segment(v0, v1, out_side, in_side, dt, x))
+        prev_kf._store_ease("out", [side[0] for side in sides])
+        kf._store_ease("in", [side[1] for side in sides])
+        kf._store_ease("out", [side[2] for side in sides])
+        next_kf._store_ease("in", [side[3] for side in sides])
 
     def _segment_arc_length(self, prev_kf: Keyframe, next_kf: Keyframe) -> float:
         """Arc length of the motion path between two keyframes.
@@ -4497,6 +4612,7 @@ class Property(PropertyBase):
             new_value: The value to set at that time.
         """
         self._reject_curves_write()
+        self._reject_pathless_text_write()
         validate_number(time)
         if self._separation_followers() is not None:
             # AE 2026 rejects this on a separated leader for the same reason
@@ -4538,6 +4654,7 @@ class Property(PropertyBase):
                     return
             self._add_text_key(time, value)
             return
+        _validate_key_value(self, value)
         value = cast("_ValueType", kind.coerce(value))
         for kf in self.keyframes:
             if kf.time_units == target_units:
