@@ -843,9 +843,8 @@ class Keyframe:
         # The unit factor the getter applies, which a backing ease only
         # carries once it has been read as BEZIER: a LINEAR or end key of an
         # effect point would otherwise store its pixel speed unconverted.
-        factor = self._speed_unit_factor()
+        self._set_speed_unit(backing)
         for target, source in zip(backing, value):
-            target._speed_factor = factor
             target._write_from(source)
 
     def _store_ease(self, direction: str, sides: list[tuple[float, float]]) -> None:
@@ -865,6 +864,17 @@ class Keyframe:
             return 1.0
         point = prop._effect_point_speed_factor
         return point if point is not None else prop._speed_factor
+
+    def _set_speed_unit(self, eases: list[KeyframeEase]) -> None:
+        """Give `eases` the speed unit the getter reports, an effect point's
+        scale or else the property's factor."""
+        prop = self._property
+        if prop is None:
+            return
+        point = prop._effect_point_speed_factor
+        for ease in eases:
+            ease._point = point is not None
+            ease._speed_factor = prop._speed_factor if point is None else point
 
     def _resolve_ease(
         self, raw_ease: list[KeyframeEase], direction: str
@@ -953,11 +963,7 @@ class Keyframe:
         # Applied here because the factor needs a fully constructed property,
         # and because `_bind_property` resets ease back to the property-level
         # factor whenever the keyframes are re-linked.
-        if self._property is not None:
-            factor = self._property._effect_point_speed_factor
-            if factor is not None:
-                for ease in raw_ease:
-                    ease._speed_factor = factor
+        self._set_speed_unit(raw_ease)
         return raw_ease
 
     def _linear_ease(

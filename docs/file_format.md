@@ -4022,7 +4022,7 @@ reports:
 
 | Stream | Stored as |
 |---|---|
-| `ADBE Opacity`, `ADBE Scale` | A fraction: 1.0 = 100 %. |
+| `ADBE Opacity`, `ADBE Scale`, `ADBE Mask Opacity` | A fraction: 1.0 = 100 %. AE 2026 stores the percent times 0.01, so 70 is stored as 0.7000000000000001 and not 0.7, as 597 of the 633 sample values that tell the two formulas apart are. |
 | Colours | Four doubles A, R, G, B in 0-255 (opaque red = 255, 255, 0, 0). Each is the component's float32 value times 255, so 0.2 is stored as 51.00000075995922, in every non-whole colour component of the AE 2025 and 2026 samples, static or keyed. |
 | Effect point parameters | A fraction of the layer's width and height (0.5 = centre). |
 | Position, Anchor Point, rotations, Light Intensity, most others | The value ExtendScript reports (pixels, degrees, percent, seconds). |
@@ -4229,6 +4229,14 @@ per second (an `ADBE Opacity` out speed of 0.2 reads as 20 %/s in
 ExtendScript). Influences are fractions from 0 to 1; AE's default influence
 is the decimal 0.16666666667 (not exactly 1/6), which appears 37,000 times in
 the sample corpus.
+
+AE 2026 stores a scripted influence as the percent times 0.01, so 70 % is
+stored as 0.7000000000000001 and not 0.7. Every influence of the AE 2025 and
+2026 samples that differs between the two formulas follows this one. A
+percent stream's speed is stored the same way, while an effect point or
+Anchor Point speed is divided by the layer height, 785 px/s on a 100 px high
+layer giving 7.85. AE reports both back by multiplying, the influence by 100
+and the speed by its factor.
 
 #### Interpreting keyframes
 

@@ -40,6 +40,7 @@ class KeyframeEase:
         self._dimension_index = 0
         self._direction = ""
         self._speed_factor = 1.0
+        self._point = False
         self._speed = speed
         self._influence = influence
 
@@ -64,6 +65,7 @@ class KeyframeEase:
         obj._dimension_index = dimension_index
         obj._direction = direction
         obj._speed_factor = speed_factor
+        obj._point = False
         return obj
 
     @classmethod
@@ -94,8 +96,14 @@ class KeyframeEase:
             self._speed = speed
             self._influence = influence
             return
-        raw_speed = speed / self._speed_factor if self._speed_factor else speed
-        self._store(raw_speed, influence / 100)
+        self._store(self._file_speed(speed), influence * 0.01)
+
+    def _file_speed(self, speed: float) -> float:
+        """`speed` in the file's units. AE 2026 stores a percent property's
+        speed times 0.01 and divides an effect point's speed by its scale."""
+        if self._point:
+            return speed / self._speed_factor
+        return speed * 0.01 if self._speed_factor == 100.0 else speed
 
     def _store(self, speed: float, influence: float) -> None:
         """Write `(speed, influence)` in the file's units, as `_stored`
@@ -147,7 +155,7 @@ class KeyframeEase:
             self._speed = value
             return
         field_name = f"{self._direction}_speed"
-        binary_value = value / self._speed_factor if self._speed_factor else value
+        binary_value = self._file_speed(value)
         if self._is_array():
             getattr(self._kf_data, field_name)[self._dimension_index] = binary_value
         else:
@@ -180,7 +188,7 @@ class KeyframeEase:
             self._influence = value
             return
         field_name = f"{self._direction}_influence"
-        binary_value = value / 100
+        binary_value = value * 0.01
         if self._is_array():
             getattr(self._kf_data, field_name)[self._dimension_index] = binary_value
         else:
