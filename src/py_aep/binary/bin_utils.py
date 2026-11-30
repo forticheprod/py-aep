@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from typing import IO, Any
 
 _HEADER_STRUCT = struct.Struct(">4sI")
+_F4_STRUCT = struct.Struct("<f")
 _STRUCT_CACHE: dict[str, struct.Struct] = {}
 
 _INT32_MIN = -(2**31)
@@ -114,7 +115,7 @@ FLOAT32_MAX = 3.4028234663852886e38
 
 def to_f4(value: float) -> float:
     """Round a Python float (f8) to float32 (f4) precision."""
-    return float(struct.unpack("<f", struct.pack("<f", value))[0])
+    return float(_F4_STRUCT.unpack(_F4_STRUCT.pack(value))[0])
 
 
 def read_bytes(fp: IO[bytes], size: int) -> bytes:
