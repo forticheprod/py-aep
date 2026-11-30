@@ -3931,6 +3931,12 @@ def _probe_mpegts(fp: IO[bytes]) -> MediaInfo:
                 "Not a valid H.264/H.265 stream (no sequence parameter set)"
             )
         width, height = sps.width, sps.height
+        if width <= 0 or height <= 0:
+            # AE 2026 refuses it, "The source compression type is not
+            # supported".
+            raise ValueError(
+                f"Not a valid H.264/H.265 stream ({width} x {height} pictures)"
+            )
         bits = sps.bit_depth
         fps = sps.fps if sps.fps is not None else _pts_frame_rate(stamps)
         if isinstance(sps, _HevcSps):
