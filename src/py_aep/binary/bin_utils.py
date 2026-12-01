@@ -7,6 +7,7 @@ that have little-endian fields.
 
 from __future__ import annotations
 
+import math
 import struct
 from fractions import Fraction
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 
 _HEADER_STRUCT = struct.Struct(">4sI")
 _F4_STRUCT = struct.Struct("<f")
+_I4_STRUCT = struct.Struct("<i")
 _STRUCT_CACHE: dict[str, struct.Struct] = {}
 
 _INT32_MIN = -(2**31)
@@ -116,6 +118,30 @@ FLOAT32_MAX = 3.4028234663852886e38
 def to_f4(value: float) -> float:
     """Round a Python float (f8) to float32 (f4) precision."""
     return float(_F4_STRUCT.unpack(_F4_STRUCT.pack(value))[0])
+
+
+def to_f4_or_inf(value: float) -> float:
+    """`value` rounded to float32, an overflow giving an infinity."""
+    try:
+        return to_f4(value)
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+
+def to_f4_in_range(value: float) -> float:
+    """`value` rounded to float32, kept as it is past the float32 range."""
+    return to_f4(value) if abs(value) <= FLOAT32_MAX else value
+
+
+def to_f4_down(value: float) -> float:
+    """The largest float32 that is not above `value`."""
+    rounded = to_f4_or_inf(value)
+    if rounded <= value:
+        return rounded
+    # One float32 step towards minus infinity, from -0.0 for a zero.
+    bits = _I4_STRUCT.unpack(_F4_STRUCT.pack(rounded or -0.0))[0]
+    step = -1 if rounded > 0 else 1
+    return float(_F4_STRUCT.unpack(_I4_STRUCT.pack(bits + step))[0])
 
 
 def read_bytes(fp: IO[bytes], size: int) -> bytes:

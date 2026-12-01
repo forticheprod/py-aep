@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import math
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 
 from py_aep.binary.bin_utils import (
+    FLOAT32_MAX,
     is_readable,
     read_bytes,
     read_fmt,
     read_pad,
+    to_f4_down,
+    to_f4_in_range,
+    to_f4_or_inf,
     write_bytes,
     write_fmt,
     write_pad,
@@ -67,6 +72,31 @@ class TestBinUtils:
     def test_read_bytes_exact(self) -> None:
         buf = BytesIO(b"hello world")
         assert read_bytes(buf, 5) == b"hello"
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (940 / 9, 104.44444274902344),
+            (237.63728027343748, 237.63726806640625),
+            (0.5, 0.5),
+            (-1 / 3, -0.3333333432674408),
+            (-1e-50, -1.401298464324817e-45),
+        ],
+    )
+    def test_to_f4_down(self, value: float, expected: float) -> None:
+        assert to_f4_down(value) == expected
+        assert to_f4_down(value) <= value
+
+    def test_to_f4_or_inf_overflows_to_infinity(self) -> None:
+        assert to_f4_or_inf(1e39) == math.inf
+        assert to_f4_or_inf(-1e39) == -math.inf
+        assert to_f4_or_inf(0.1) == 0.10000000149011612
+        assert to_f4_down(1e39) == FLOAT32_MAX
+
+    def test_to_f4_in_range_keeps_what_overflows(self) -> None:
+        assert to_f4_in_range(0.1) == 0.10000000149011612
+        assert to_f4_in_range(FLOAT32_MAX) == FLOAT32_MAX
+        assert to_f4_in_range(-1e39) == -1e39
 
     def test_read_bytes_short_read(self) -> None:
         buf = BytesIO(b"\x00")
