@@ -66,9 +66,9 @@ from .ranges import (
     _char_run_spans,
     _composed_line_spans,
     _fresh_composed_spans,
-    _line_advances,
     _line_data_from_nodes,
     _line_origin,
+    _line_pens,
     _para_run_spans,
     _parse_color,
     _raw_text,
@@ -1199,12 +1199,12 @@ class TextDocument:
 
         Note:
             Unlike [composed_line_count][TextDocument.composed_line_count],
-            this always reports the layout After Effects persisted: the
-            per-line pen origins and glyph advances only exist in that
-            cache, and the composed-line resolver does not reproduce them.
-            After a layout-affecting py-side write the values therefore
-            stay at the persisted layout even when the resolver could
-            recompose the line spans (see `composition_stale`).
+            this always reports the layout After Effects persisted. The
+            pen positions only exist in that cache, and the composed-line
+            resolver does not reproduce them. After a layout-affecting
+            py-side write the values therefore stay at the persisted layout
+            even when the resolver could recompose the line spans (see
+            `composition_stale`).
         """
         if not self._associated:
             return []
@@ -1215,21 +1215,23 @@ class TextDocument:
         spans, _baselines = data
         raw = _raw_text(self)
         visible = _visible_length(self)
+        box = self.box_text
         offset_x = 0.0
         offset_y = 0.0
-        if self.box_text:
-            # A box's cache origins are box-relative; box_text_pos is the
-            # box's top-left corner in layer coordinates (probed AE 2026:
-            # a 220x140 centered box reports -110/-70).
+        if box:
+            # A box's cache origins start at its top-left corner moved in by
+            # the inset (probed AE 2026: a 220x140 centered box reports
+            # -110/-70).
             box_pos = self.box_text_pos
             if box_pos is not None:
-                offset_x = float(box_pos[0])
-                offset_y = float(box_pos[1])
+                inset = self.box_inset_spacing
+                offset_x = box_pos[0] + inset
+                offset_y = box_pos[1] + inset
         out: list[float] = []
         for (start, end), node in zip(spans, nodes):
-            advances = _line_advances(node)
+            pens, baselines = _line_pens(node)
             line_text = u16_slice(raw, start, end)
-            # The stored advances carry one entry per GLYPH, not per
+            # The stored pens carry one entry per GLYPH, not per
             # character - a ligature ("ffi") merges several characters into
             # one. Rather than map characters to glyphs, count the glyphs to
             # drop from the END: a terminator, a character clipped past the
@@ -1237,25 +1239,37 @@ class TextDocument:
             # (none of them ever joins a ligature), so this stays correct on
             # ligated text.
             tail = 0
-            if line_text.endswith("\r"):
+            hard = line_text.endswith("\r")
+            if hard:
                 line_text = line_text[:-1]
                 tail += 1
             overshoot = max(0, u16_len(line_text) - max(0, visible - start))
             if overshoot:
                 tail += overshoot
                 line_text = u16_slice(line_text, 0, u16_len(line_text) - overshoot)
-            if not line_text or not advances:
+            if box and not hard and line_text.endswith(" "):
+                # A wrapped line drops the one space it broke on. Probed AE
+                # 2026, a group of three spaces keeps two.
+                line_text = line_text[:-1]
+                tail += 1
+            kept = len(baselines) - tail
+            if not line_text or kept <= 0:
                 out.extend([_EMPTY_LINE_LOC] * 4)
                 continue
-            # A wrapped line keeps the space group it broke on, but that
-            # group sits outside the reported extent (probed AE 2026).
-            tail += u16_len(line_text) - u16_len(line_text.rstrip(" "))
-            index = len(advances) - tail - 1
-            advance = advances[index] if 0 <= index < len(advances) else 0.0
             origin_x, origin_y = _line_origin(node)
-            start_x = origin_x + offset_x
-            start_y = origin_y + offset_y
-            out.extend([start_x, start_y, start_x + advance, start_y])
+            x = offset_x + origin_x
+            y = offset_y + origin_y
+            # Each end sits on the baseline of its own glyph, so a baseline
+            # shift on part of the line moves one end only. AE reports the
+            # locations as float32.
+            out.extend(
+                [
+                    to_f4_or_inf(x + pens[0]),
+                    to_f4_or_inf(y + baselines[0]),
+                    to_f4_or_inf(x + pens[kept]),
+                    to_f4_or_inf(y + baselines[kept - 1]),
+                ]
+            )
         return out
 
     @property
