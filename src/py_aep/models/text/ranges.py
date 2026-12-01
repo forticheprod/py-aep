@@ -32,7 +32,7 @@ import copy
 from typing import TYPE_CHECKING, Generic, TypeVar, cast, overload
 
 from ...cos import CosField, CosName, cos_get, run_spans
-from ...cos.descriptors import _extract
+from ...cos.descriptors import _extract, cos_f32, cos_float
 from ...enums import (
     AutoKernType,
     BaselineDirection,
@@ -309,7 +309,7 @@ def _parse_color(paint: object) -> list[float] | None:
     """Extract `[R, G, B]` from a COS SimplePaint structure."""
     argb = cos_get(paint, "0", "1")
     if isinstance(argb, list) and len(argb) >= 4:
-        return [float(argb[1]), float(argb[2]), float(argb[3])]
+        return [cos_f32(argb[1]), cos_f32(argb[2]), cos_f32(argb[3])]
     return None
 
 
@@ -317,11 +317,16 @@ def _build_color_paint(rgb: list[float]) -> dict[str, Any]:
     """Build a COS SimplePaint dict from `[R, G, B]`.
 
     The 4-float array is `[alpha, R, G, B]`; AE stores a fully opaque
-    alpha of `1.0`.
+    alpha of `1.0`. Each channel is rounded to five decimals as AE does
+    when a colour is set, so the value reads back the same before and
+    after a save.
     """
     return {
         "99": CosName("SimplePaint"),
-        "0": {"0": 1, "1": [1.0, float(rgb[0]), float(rgb[1]), float(rgb[2])]},
+        "0": {
+            "0": 1,
+            "1": [1.0, cos_float(rgb[0]), cos_float(rgb[1]), cos_float(rgb[2])],
+        },
     }
 
 
@@ -937,12 +942,13 @@ class RangeField(Generic[T]):
 
     @classmethod
     def float(cls, kind: str, key: str, **kwargs: Any) -> RangeField[float]:
-        """Create a RangeField that coerces to float."""
+        """Create a RangeField that reads the float32 AE reads, rounded on
+        write as AE stores a COS real."""
         if "reverse" not in kwargs:
-            kwargs["reverse"] = float
+            kwargs["reverse"] = cos_float
         return cast(
             "RangeField[float]",
-            cls(kind, key, transform=float, **kwargs),
+            cls(kind, key, transform=cos_f32, **kwargs),
         )
 
     @classmethod
@@ -1570,7 +1576,9 @@ class CharacterRange(_TextRange):
         auto = self.auto_leading
         if auto is None or auto:
             return None
-        return cast("float | None", self._resolve_mixed("char", "5", float, None, None))
+        return cast(
+            "float | None", self._resolve_mixed("char", "5", cos_f32, None, None)
+        )
 
     @leading.setter
     def leading(self, value: float | None) -> None:
@@ -1580,7 +1588,7 @@ class CharacterRange(_TextRange):
         if value is None:
             _apply_char_key(self._doc_ref, start, end, "5", None)
         else:
-            _apply_char_key(self._doc_ref, start, end, "5", float(value))
+            _apply_char_key(self._doc_ref, start, end, "5", cos_float(value))
             _apply_char_key(self._doc_ref, start, end, "4", False)
         self._propagate()
 
