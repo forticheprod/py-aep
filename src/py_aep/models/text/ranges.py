@@ -233,30 +233,48 @@ def _line_origin(node: dict[str, Any]) -> tuple[float, float]:
     return 0.0, y
 
 
-def _line_advances(node: dict[str, Any]) -> list[float]:
-    """Per-code-unit cumulative pen advances across a `/L` record's
-    `/S` segments (`seg["15"]["7"]["7"]`).
+def _record_origin(record: Any) -> tuple[float, float]:
+    """A cache record's origin `"0" "0"`, `(0, 0)` when AE leaves it out."""
+    origin = cos_get(record, "0", "0")
+    if isinstance(origin, list) and len(origin) >= 2:
+        return float(origin[0]), float(origin[1])
+    return 0.0, 0.0
 
-    AE does not split segments on style or font changes - every observed
-    line (including mixed-font ones) carries a single segment whose
-    advances are cumulative from the line start. Multiple segments are
-    chained by carrying the running total forward.
+
+def _line_pens(node: dict[str, Any]) -> tuple[list[float], list[float]]:
+    """A `/L` record's pen x at each glyph and past the last, and the
+    baseline offset of each glyph.
+
+    Read from the `/G` glyph runs of its `/S` segments, the run's pen
+    positions `G "21" "1"` from the run origin `G "0" "0"`, itself from the
+    segment origin `S "0" "0"`. They hold the tracking, kerning, tsume,
+    justification, indents and baseline shift AE reports. AE does not
+    report a positive offset of a run's first glyph, 0.0357 for a T and
+    1.62 for a j at 36 px, but reports the negative one tsume gives.
+    Measured on AE 2026.
     """
-    out: list[float] = []
-    base = 0.0
-    children = node.get("6")
-    if not isinstance(children, list):
-        return out
-    for seg in children:
-        advances = cos_get(seg, "15", "7", "7")
-        if not isinstance(advances, list):
+    pens: list[float] = []
+    baselines: list[float] = []
+    segments = cos_get(node, "6")
+    if not isinstance(segments, list):
+        return pens, baselines
+    for segment in segments:
+        segment_x, segment_y = _record_origin(segment)
+        runs = cos_get(segment, "6")
+        if not isinstance(runs, list):
             continue
-        for advance in advances:
-            if isinstance(advance, (int, float)):
-                out.append(base + float(advance))
-        if out:
-            base = out[-1]
-    return out
+        for run in runs:
+            positions = cos_get(run, "21", "1")
+            if not isinstance(positions, list) or not positions:
+                continue
+            run_x, run_y = _record_origin(run)
+            lead = max(0.0, float(positions[0]))
+            if pens:
+                pens.pop()
+            for position in positions:
+                pens.append(segment_x + run_x + float(position) - lead)
+            baselines.extend([segment_y + run_y] * (len(positions) - 1))
+    return pens, baselines
 
 
 def _fresh_composed_spans(doc: TextDocument) -> list[tuple[int, int]] | None:

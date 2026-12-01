@@ -12,8 +12,8 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import parse_project
-from helpers import parse_project_fresh
+from conftest import load_expected, parse_project
+from helpers import get_text_documents_from_json, parse_project_fresh
 
 from py_aep.enums import AutoKernType
 from py_aep.models.layers import TextLayer
@@ -77,6 +77,38 @@ class TestBaselineLocs:
 
     def test_detached_document_is_empty(self) -> None:
         assert TextDocument("hi").baseline_locs == []
+
+    @pytest.mark.parametrize(
+        "sample",
+        [
+            "text_ranges",
+            "text_writes",
+            "text_writes2",
+            "text_writes3",
+            "text_layout_extents",
+        ],
+    )
+    def test_reads_the_glyph_runs(self, sample: str) -> None:
+        # Kerned, tracked, justified, indented, inset, shifted, space-ended,
+        # wrapped and emoji lines of point and box text all match AE 2026
+        # here, within the five decimals the cache keeps.
+        expected = get_text_documents_from_json(load_expected(SAMPLES_DIR, sample))
+        project = parse_project(SAMPLES_DIR / f"{sample}.aep")
+        checked = 0
+        for comp in project.compositions:
+            for layer in comp.layers:
+                want = expected.get(layer.name, {}).get("baselineLocs")
+                if not isinstance(layer, TextLayer) or not isinstance(want, list):
+                    continue
+                got = layer.text["ADBE Text Document"].value.baseline_locs
+                assert len(got) == len(want), layer.name
+                for g, w in zip(got, want):
+                    if w > 1e38:
+                        assert g == FLT_MAX
+                    else:
+                        assert g == pytest.approx(w, abs=4e-5), layer.name
+                checked += 1
+        assert checked
 
 
 class TestUsedFonts:

@@ -481,7 +481,9 @@ equivalent and documents the divergence:
   persisted. The per-line pen origins and glyph advances exist only in that
   cache, so - unlike `composed_line_count` - this never recomposes; after a
   layout-affecting py-side write the values stay at the persisted layout
-  (see `composition_stale`).
+  (see `composition_stale`). A newer After Effects recomposes a file saved
+  by an older one, so it can report other values. AE 2026 places a tracked,
+  centred line saved by AE 2024 half a tracking step further left.
 - **`Project.replace_font()`**: `no_font_locking` is accepted for parity and
   ignored. After Effects uses it to suppress the fallback font it picks when
   the target font lacks glyphs for the text; that is a runtime font-engine

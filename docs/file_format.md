@@ -5874,11 +5874,34 @@ fields:
 |---|---|
 | `/L` `/0/0` | Line origin `[ x y ]`; 0, 0 when absent. |
 | `/L` `/10` | Baseline y. |
+| `/S` `/0/0` | Segment origin `[ x y ]` from the line origin; 0, 0 when absent. |
 | `/S` `/15/0` | Characters in the segment; a line's character count is the sum over its segments. |
-| `/S` `/15/7/7` | Character advances, cumulative from the start of the line. |
+| `/S` `/15/7/7` | Glyph advances, cumulative from the start of the line. |
+| `/G` `/0/0` | Run origin `[ x y ]` from the segment origin; 0, 0 when absent. |
+| `/G` `/21/0` | Glyph indices of the run. |
+| `/G` `/21/1` | Pen x of each glyph of the run from its origin, then the pen past the last. |
 
-AE puts a whole line in one segment even across font changes. For point
-text the lines are the paragraphs.
+AE puts a whole line in one segment even across font changes, and splits
+it into glyph runs at font and baseline shift changes. For point text the
+lines are the paragraphs.
+
+The `/S` advances leave out tracking, kerning, tsume, horizontal scale and
+justification. The glyph runs hold the layout AE reports (`baselineLocs`).
+A glyph's pen is the box's top-left corner moved in by the inset (0, 0
+for point text), plus the line, segment and run origins and its `/21/1`
+x. The origins and positions carry the indents, justification, tracking,
+manual and optical kerning, tsume, horizontal scale and baseline shift,
+and the even squeeze of the trailing spaces that would pass a box's right
+edge. AE does not report a positive first `/21/1` value, 0.0357 for a T
+and 1.62 for a j at 36 px, but reports the negative one tsume gives. A box
+drops the one space a wrapped line broke on, and each end of a reported
+line sits on the baseline of its own glyph (AE 2026, 467 probe layers).
+A file keeps the layout of the AE that saved it. AE 2024 centred a tracked
+line half a tracking step right of where AE 2026 places it, and the AE
+2018 to 2023 samples store neither advances nor glyph runs. A box's first baseline `/10`
+is the font's ascent times the size, the ascent and the faux bold bump each
+kept as a 16.16 fraction of the em rounded down (Myriad 0.71 is
+46530/65536: 25.55969 at 36 px).
 
 The cache is required: AE 26.3 crashes while opening a document whose
 `/PC` was removed. It is not checked against the text: a file whose cache
