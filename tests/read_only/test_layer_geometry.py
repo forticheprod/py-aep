@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from conftest import parse_project
 
+from py_aep.resolvers.shape_bounds import BoxAccumulator
 from py_aep.svg.fonts import font_version_string
 
 SAMPLES_DIR = Path(__file__).parent.parent.parent / "samples" / "models" / "layer"
@@ -313,6 +314,36 @@ class TestShapeSourceRect:
         for key in ("top", "left", "width", "height"):
             # AE measures in single precision.
             assert got[key] == pytest.approx(want[key], abs=1e-3), key
+
+    @pytest.mark.parametrize(
+        "name", ["bez_closed_fill", "ellipse_only_fill", "poly6_fill", "ps_k1_p8_r100"]
+    )
+    def test_geometry_box_matches_to_the_last_digit(self, comp, name: str) -> None:
+        # AE keeps the box edges as float32 and reports their difference
+        # as a double, a path from its stored float32 points.
+        record = _SHAPE_TRUTH[name]
+        got = _layer(comp, name).source_rect_at_time(record["time"], False)
+        for key in ("top", "left", "width", "height"):
+            want = record["noext"][key]
+            assert got[key] == pytest.approx(want, rel=1e-13, abs=1e-13), key
+
+    @pytest.mark.parametrize("extents", [False, True])
+    def test_box_stops_a_million_pixels_out(self, extents: bool) -> None:
+        # AE 2026 reports a 100 px rectangle scaled by 1e30 as 2e6 wide,
+        # with or without its stroke.
+        project = parse_project(SAMPLES_DIR.parent / "text" / "text_layout_extents.aep")
+        comp = next(c for c in project.compositions if c.layers)
+        got = _layer(comp, "ShapeScaled").source_rect_at_time(0.0, extents)
+        assert got == {"top": -1e6, "left": -1e6, "width": 2e6, "height": 2e6}
+
+    def test_nan_point_makes_every_edge_nan(self) -> None:
+        # AE 2026 reports every edge of a rectangle under an infinite scale
+        # as NaN, where the scaled points are NaN.
+        box = BoxAccumulator()
+        box.add(-50.0, -50.0, 50.0, 50.0)
+        box.add(math.nan, 0.0, math.inf, 0.0)
+        box.add(-60.0, -60.0, 60.0, 60.0)
+        assert all(math.isnan(edge) for edge in box.rect().values())
 
     @pytest.mark.parametrize("name", sorted(_UNMODELED_SHAPES))
     def test_unmodeled_constructs_raise(self, comp, name: str) -> None:
