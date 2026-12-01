@@ -77,8 +77,10 @@ what it refuses or cannot cover:
 
 - Out-of-envelope features are refused, never guessed: the every-line
   composer, optical or disabled auto kerning, enabled ligatures, tabs,
-  no-break spaces, right-to-left scripts, vertical orientation, tsume,
-  baseline shift, manual kerning, paragraph space before/after,
+  no-break spaces and the no-break attribute, right-to-left scripts,
+  characters outside the Basic Multilingual Plane, combining marks,
+  vertical orientation, tsume, baseline shift, superscript and subscript,
+  manual kerning, paragraph space before/after, a non-Roman leading type,
   non-default box vertical alignment / auto-fit / first-baseline
   alignment, case maps that change the text length, and fonts not
   installed on this machine.
@@ -290,8 +292,8 @@ from a static file rather than through AE's live media engine:
   settings and timeline, which py_aep does not parse. Canon CRW imports.
 - **SVG** imports only as `COMP_CROPPED_LAYERS` (native vector shape layers);
   importing an SVG as `FOOTAGE` raises. `<text>`/`<tspan>` require the
-  `font-family` to be installed - an unresolved font is skipped - and raster
-  `<image>` and `<textPath>` are not yet rendered. A radial gradient stretched
+  `font-family` to be installed - an unresolved font is skipped - and a raster
+  `<image>` is skipped with a warning, as AE drops it. A radial gradient stretched
   by its `gradientTransform`, or by a non-square bounding box in
   `objectBoundingBox` units, needs an AE 2026 project: older versions have no
   gradient Scale/Rotation properties, so it renders as a circle there.

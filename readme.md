@@ -21,19 +21,19 @@ Sibling project of [py-premiere](https://github.com/Pouf/py-premiere), [py-maya-
 * Adding new compositions and folders, moving items between folders
 * Creating layers: solids, nulls, shapes, cameras, lights, text (point, box and vertical text), and parametric 3D mesh layers (cube, sphere, plane, torus, cone, cylinder)
 * Removing items and layers; moving and duplicating layers; replacing a layer's source item
-* Importing footage files and image sequences, setting proxies, and selecting a single layer from layered `.psd`/`.psb`/`.ai`/`.pdf` files
+* Importing footage files and image sequences, setting proxies, importing layered `.psd`/`.psb`/`.ai`/`.pdf` files as a single layer or as a composition, and `.svg` files as shape layers
 * Replacing a footage item's source, including rebinding to a specific layer of a layered file
+* Adding effects, masks, shape and text animator properties with `add_property`: the 344 effects that ship with After Effects, expression controls, and any effect the project already uses, such as a third-party plugin
 * Variable font axes on text layers, and editing dropdown menu items (property parameters)
 * Render queue management: adding compositions, removing and duplicating items, adding output modules, applying render/output templates from the AE preferences
 * Essential Graphics, Essential Properties and alternate sources
 * Preferences parsing for Render Queue Item / Output Module templates, New Composition / Project presets, ...
-* Interpolation between numeric keyframe values
+* Evaluating keyframed properties at any time (`value_at_time`), including spatial paths, mask and shape paths and Orientation, and layer geometry (`source_rect_at_time`, converting points between layer and comp space)
 * Color Management: working and display space, footage interpretation and output module
 
 ### Limited support
 * Properties that are synthesized by After Effects at runtime and not stored in the binary are supported but some might be missing or inaccurate
-* When adding effect properties to a layer or PropertyGroup, only effects that are already present in a .aep can be added
-* Some Text layers attributes are missing
+* Text and font attributes that describe the installed font, such as `font_family` or `FontObject.family_name`, are missing
 
 ### Not supported
 * Expression evaluation
