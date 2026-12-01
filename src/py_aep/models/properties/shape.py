@@ -405,22 +405,44 @@ class Shape:
         )
         return box, [(pt.x, pt.y) for pt in cast("list[ShapePoint]", self._points)]
 
+    def _absolute(
+        self, box: Sequence[float], points: Sequence[Sequence[float]]
+    ) -> list[list[float]]:
+        """Box-relative points in pixels, in float32.
+
+        After Effects scales the box to the layer and places each point in
+        it in float32, `left + point * (right - left)` with each product and
+        sum rounded.
+        """
+        mask_size = self._comp_size if self._is_mask else None
+        width, height = mask_size if mask_size is not None else (1.0, 1.0)
+        return to_absolute(box, points, (0.0, 0.0, width, height))
+
     def _report(
         self, box: Sequence[float], points: Sequence[Sequence[float]]
     ) -> list[list[float]]:
         """Box-relative points in pixels, as ExtendScript reports them.
 
-        After Effects scales the box to the layer and places each point in
-        it in float32, `left + point * (right - left)` with each product and
-        sum rounded, then reports the coordinate as 16.16 fixed point.
+        AE reports each coordinate of `_absolute` as 16.16 fixed point.
         Matches every path AE exported for the samples, digit for digit.
         """
-        mask_size = self._comp_size if self._is_mask else None
-        width, height = mask_size if mask_size is not None else (1.0, 1.0)
         return [
-            [_fixed_point(x), _fixed_point(y)]
-            for x, y in to_absolute(box, points, (0.0, 0.0, width, height))
+            [_fixed_point(x), _fixed_point(y)] for x, y in self._absolute(box, points)
         ]
+
+    def _stored_handles(self) -> list[list[float]] | None:
+        """The stored points in pixels before the 16.16 rounding, three per
+        vertex, its out handle and the next vertex's in handle following
+        the vertex. `None` for a shape built with `Shape()` or a RotoBezier
+        path."""
+        if (
+            self._given is not None
+            or self._points is None
+            or self._shph is None
+            or self._is_roto_bezier()
+        ):
+            return None
+        return self._absolute(*self._stored_geometry())
 
     def _own_tensions(self) -> list[float]:
         """The tensions stored with this shape value (the `omtn` chunk)."""

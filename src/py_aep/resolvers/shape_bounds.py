@@ -227,6 +227,19 @@ def _bezier_path(item: PropertyGroup, time: float) -> _Path:
     shape = cast(
         "Shape", cast("Property", item["ADBE Vector Shape"]).value_at_time(time)
     )
+    handles = shape._stored_handles()
+    if handles and len(handles) % 3 == 0:
+        # AE measures the stored float32 points, not the 16.16 values the
+        # path reports (AE 2026, a path between two keys).
+        points = [(p[0], p[1]) for p in handles]
+        count = len(points) // 3
+        path: _Path = []
+        for i in range(count if shape.closed else count - 1):
+            j = (i + 1) % count
+            path.append(
+                (points[3 * i], points[3 * i + 1], points[3 * i + 2], points[3 * j])
+            )
+        return path
     vertices = [(v[0], v[1]) for v in shape.vertices]
     if not vertices:
         return []
