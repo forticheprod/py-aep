@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 
+from ..binary.bin_utils import to_f4_down, to_f4_or_inf
 from ..cos import cos_get, run_spans
 from ..enums import ParagraphJustification
 from . import text_composition as tc
@@ -183,7 +184,15 @@ def text_ink_rect(doc: TextDocument) -> dict[str, float]:
             _point_text_ink(raw, styles, strokes, paragraph_styles, box)
     except tc.CompositionUnsupported as exc:
         raise _refuse(str(exc)) from exc
-    return box.rect()
+    # AE reports the box as float32, the size rounded down. On AE 2026, 27
+    # of 28 text widths measured are the float32 just below the exact one.
+    rect = box.rect()
+    return {
+        "top": to_f4_or_inf(rect["top"]),
+        "left": to_f4_or_inf(rect["left"]),
+        "width": to_f4_down(rect["width"]),
+        "height": to_f4_down(rect["height"]),
+    }
 
 
 def _justification(paragraph_style: dict) -> ParagraphJustification:
