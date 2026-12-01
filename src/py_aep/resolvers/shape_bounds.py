@@ -36,6 +36,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, cast
 
+from ..binary.bin_utils import to_f4
 from ..svg.transform import IDENTITY, Affine
 
 if TYPE_CHECKING:
@@ -59,6 +60,8 @@ _BOX_NEUTRAL_FILTERS = frozenset(
 )
 _MITER_JOIN = 1
 _SQUARE_CAP = 3
+# The farthest from the layer's origin AE reports a shape's box.
+_EDGE_LIMIT = 1e6
 
 
 class BoxAccumulator:
@@ -69,13 +72,23 @@ class BoxAccumulator:
         self.right = self.bottom = -math.inf
 
     def add(self, left: float, top: float, right: float, bottom: float) -> None:
+        if (
+            math.isnan(left)
+            or math.isnan(top)
+            or math.isnan(right)
+            or math.isnan(bottom)
+        ):
+            # An infinite scale makes AE report every edge as NaN.
+            self.left = self.top = self.right = self.bottom = math.nan
+            return
         self.left = min(self.left, left)
         self.top = min(self.top, top)
         self.right = max(self.right, right)
         self.bottom = max(self.bottom, bottom)
 
     def add_box(self, other: BoxAccumulator) -> None:
-        if other.left <= other.right:
+        # Skips an empty box but not a NaN one.
+        if not other.left > other.right:
             self.add(other.left, other.top, other.right, other.bottom)
 
     def rect(self) -> dict[str, float]:
@@ -396,4 +409,18 @@ def shape_layer_rect(
     _walk(root, time, IDENTITY, geometry, stroke_boxes)
     if extents:
         geometry.add_box(stroke_boxes)
+    if geometry.left <= geometry.right:
+        # AE keeps the box edges as float32 within 1e6 px of the layer's
+        # origin and subtracts them as doubles. On AE 2026 a curve extreme
+        # at 940/9 reads 104.44444274902344, a path between keys is
+        # 100.00000286102295 high, and a rectangle scaled by 1e30 is 2e6
+        # wide.
+        geometry.left = to_f4(_clamp_edge(geometry.left))
+        geometry.top = to_f4(_clamp_edge(geometry.top))
+        geometry.right = to_f4(_clamp_edge(geometry.right))
+        geometry.bottom = to_f4(_clamp_edge(geometry.bottom))
     return geometry.rect()
+
+
+def _clamp_edge(value: float) -> float:
+    return min(max(value, -_EDGE_LIMIT), _EDGE_LIMIT)
