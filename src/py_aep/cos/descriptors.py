@@ -13,9 +13,13 @@ This module mirrors the role of
 
 from __future__ import annotations
 
+import math
+from decimal import Decimal
 from typing import TYPE_CHECKING, Generic, TypeVar, cast, overload
 
 from ..ae_version import get_ae_version_major
+from ..binary.bin_utils import to_f4, to_f4_in_range, to_f4_or_inf
+from .serializer import cos_real
 
 if TYPE_CHECKING:
     from typing import Any, Callable
@@ -23,6 +27,37 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 _SENTINEL = object()
+
+
+def cos_float(value: Any) -> float:
+    """`value` as AE stores a COS real when it is set.
+
+    AE rounds the float32 of the value as `cos_real` does, so 36.000005 is
+    stored 36.0. A value past the float32 range is rounded as a double.
+    """
+    return cos_real(to_f4_in_range(float(value)))
+
+
+def cos_f32(value: Any) -> float:
+    """A stored COS real as AE reads it, a float32.
+
+    AE adds the fractional digits one at a time, `digit / 10^k` in float32
+    arithmetic, then the whole part, so 2.71828 reads 2.7182798385620117
+    and not the nearest float32. Measured on AE 2026 over 1193 fill and
+    165 stroke colours and 73 other text reals.
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        return number
+    text = format(Decimal(repr(number)), "f")
+    whole, _, fraction = text.lstrip("-").partition(".")
+    result = 0.0
+    scale = 1.0
+    for digit in fraction:
+        scale = to_f4_or_inf(scale * 10.0)
+        result = to_f4(result + to_f4(int(digit) / scale))
+    result = to_f4_or_inf(to_f4_or_inf(float(whole)) + result)
+    return -result if text.startswith("-") else result
 
 
 def _extract(
@@ -206,12 +241,14 @@ class CosField(Generic[T]):
 
         The write-side coercion matters for byte fidelity: AE stores
         these keys as floats, and an `int` passed by a caller would
-        serialize without the decimal marker.
+        serialize without the decimal marker. The value is rounded as AE
+        rounds it when it is set, and read as the float32 AE reads, so it
+        is the same before and after a save.
         """
         if "reverse" not in kwargs:
-            kwargs["reverse"] = float
+            kwargs["reverse"] = cos_float
         return cast(
-            "CosField[float | None]", cls(dict_attr, key, transform=float, **kwargs)
+            "CosField[float | None]", cls(dict_attr, key, transform=cos_f32, **kwargs)
         )
 
     @classmethod
