@@ -295,6 +295,42 @@ def get_layer_from_json_by_comp(expected: dict, comp_name: str) -> dict:
     return {}
 
 
+def get_text_documents_from_json(expected: object) -> dict[str, dict]:
+    """The `textDocument` of every uniquely named text layer in JSON."""
+    found: dict[str, list[dict]] = {}
+
+    def first_doc(value: object) -> dict | None:
+        if isinstance(value, dict):
+            if isinstance(value.get("textDocument"), dict):
+                return value["textDocument"]
+            children = list(value.values())
+        elif isinstance(value, list):
+            children = value
+        else:
+            return None
+        for child in children:
+            doc = first_doc(child)
+            if doc is not None:
+                return doc
+        return None
+
+    def walk(value: object) -> None:
+        if isinstance(value, dict):
+            if value.get("matchName") == "ADBE Text Layer":
+                doc = first_doc(value)
+                if doc is not None:
+                    found.setdefault(value["name"], []).append(doc)
+                return
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(expected)
+    return {name: docs[0] for name, docs in found.items() if len(docs) == 1}
+
+
 def get_footage_from_json_by_name(expected: dict, name: str) -> dict:
     """Get a specific footage item from JSON by name."""
     for item in expected.get("items", []):

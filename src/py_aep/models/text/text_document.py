@@ -6,9 +6,11 @@ import copy
 from typing import TYPE_CHECKING, cast
 
 from ...ae_version import requires_version
+from ...binary.bin_utils import to_f4_in_range, to_f4_or_inf
 from ...binary.chunk import ListChunk
 from ...cos import cos_get, get_cos_template, serialize
-from ...cos.descriptors import _extract
+from ...cos.descriptors import _extract, cos_f32, cos_float
+from ...cos.serializer import cos_real
 from ...enums import (
     AutoKernType,
     BaselineDirection,
@@ -92,9 +94,12 @@ def _box_coords(left: float, top: float, width: float, height: float) -> list[fl
     """Build the 16-vertex box outline AE stores for paragraph text.
 
     Coordinates trace the rectangle corners (each corner duplicated, AE's
-    bezier vertex layout), anchored at the top-left `(left, top)`.
+    bezier vertex layout), anchored at the top-left `(left, top)`. AE keeps
+    them as float32 until it saves.
     """
-    right, bottom = left + width, top + height
+    left, top = to_f4_in_range(left), to_f4_in_range(top)
+    right = to_f4_in_range(left + to_f4_in_range(width))
+    bottom = to_f4_in_range(top + to_f4_in_range(height))
     coords: list[float] = []
     for x, y in [
         (left, top),
@@ -114,8 +119,20 @@ def _box_coords(left: float, top: float, width: float, height: float) -> list[fl
         (left, top),
         (left, top),
     ]:
-        coords.extend([float(x), float(y)])
+        coords.extend([x, y])
     return coords
+
+
+def _box_value(value: float) -> float:
+    """A box value as AE reads it, a float32.
+
+    Unlike a style value, a box value set in the session stays the float32
+    it was set to until AE saves it to five decimals. Measured on AE 2026.
+    """
+    number = float(value)
+    if cos_real(number) == number:
+        return cos_f32(number)
+    return to_f4_or_inf(number)
 
 
 def _numeric_sort(d: dict[str, Any]) -> None:
@@ -838,8 +855,10 @@ class TextDocument:
                     factor = self._para_style.get("7", 1.2)
                     fs = self.font_size
                     if fs is not None:
-                        return fs * float(factor)
-                return float(raw)
+                        # AE multiplies in float32, the factor included.
+                        # Size 1296 reads 1555.2000732421875 on AE 2026.
+                        return to_f4_or_inf(to_f4_or_inf(fs) * to_f4_or_inf(factor))
+                return cos_f32(raw)
         return None
 
     @leading.setter
@@ -850,7 +869,7 @@ class TextDocument:
         if self._char_style is not None and value is not None:
             # Setting an explicit leading turns auto-leading off, matching AE.
             total = u16_len(_raw_text(self))
-            _apply_char_key(self, 0, total, "5", float(value))
+            _apply_char_key(self, 0, total, "5", cos_float(value))
             _apply_char_key(self, 0, total, "4", False)
             self._propagate_cos()
         else:
@@ -992,16 +1011,20 @@ class TextDocument:
         coords = self._box_outline()
         if coords is None:
             return None
-        return [abs(coords[12] - coords[0]), abs(coords[13] - coords[1])]
+        # AE subtracts the float32 corners in float32.
+        return [
+            to_f4_or_inf(abs(_box_value(coords[12]) - _box_value(coords[0]))),
+            to_f4_or_inf(abs(_box_value(coords[13]) - _box_value(coords[1]))),
+        ]
 
     @box_text_size.setter
     def box_text_size(self, value: list[float]) -> None:
         validate_box_size(value)
         width, height = float(value[0]), float(value[1])
         frame = self._ensure_frame()
-        coords = self._box_outline()
-        if coords is not None:
-            left, top = coords[0], coords[1]
+        pos = self.box_text_pos
+        if pos is not None:
+            left, top = pos
         else:
             # Point -> box conversion: AE centers the new box on the origin.
             left, top = -width / 2.0, -height / 2.0
@@ -1019,33 +1042,33 @@ class TextDocument:
         coords = self._box_outline()
         if coords is None:
             return None
-        return [coords[0], coords[1]]
+        return [_box_value(coords[0]), _box_value(coords[1])]
 
     @box_text_pos.setter
     def box_text_pos(self, value: list[float]) -> None:
         validate_vector2(value)
-        coords = self._box_outline()
-        if coords is None:
+        size = self.box_text_size
+        if size is None:
             raise ValueError("box_text_pos requires box text; set box_text_size first")
-        width = abs(coords[12] - coords[0])
-        height = abs(coords[13] - coords[1])
         frame = self._box_frame()
         assert frame is not None
-        frame["1"]["0"] = _box_coords(float(value[0]), float(value[1]), width, height)
+        frame["1"]["0"] = _box_coords(
+            float(value[0]), float(value[1]), size[0], size[1]
+        )
         self._propagate_cos()
 
     @property
     def box_inset_spacing(self) -> float:
         """The box's inset (padding) spacing in pixels. Read / Write."""
         val = cos_get(self._box_frame(), "2", "9")
-        return float(val) if isinstance(val, (int, float)) else 0.0
+        return _box_value(val) if isinstance(val, (int, float)) else 0.0
 
     @box_inset_spacing.setter
     @requires_version(24)
     def box_inset_spacing(self, value: float) -> None:
         validate_positive_number(value)
         meta = self._ensure_frame().setdefault("2", {})
-        meta["9"] = float(value)
+        meta["9"] = to_f4_in_range(float(value))
         _numeric_sort(meta)
         self._propagate_cos()
 
@@ -1105,7 +1128,7 @@ class TextDocument:
         """The minimum for `MINIMUM_VALUE_*` first-baseline alignment. R/W."""
         sub = cos_get(self._box_frame(), "2", "10")
         if isinstance(sub, dict) and isinstance(sub.get("1"), (int, float)):
-            return float(sub["1"])
+            return _box_value(sub["1"])
         return 0.0
 
     @box_first_baseline_alignment_minimum.setter
@@ -1114,7 +1137,7 @@ class TextDocument:
         meta = self._ensure_frame().setdefault("2", {})
         sub = meta.setdefault("10", {})
         sub.setdefault("0", BoxFirstBaselineAlignment.ASCENT.to_binary())
-        sub["1"] = float(value)
+        sub["1"] = to_f4_in_range(float(value))
         _numeric_sort(meta)
         self._propagate_cos()
 

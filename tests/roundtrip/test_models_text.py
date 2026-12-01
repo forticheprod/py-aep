@@ -81,6 +81,71 @@ class TestRoundtripFillColor:
         assert doc2.fill_color[1] == 0.0
         assert doc2.fill_color[2] == 0.0
 
+    def test_reads_like_ae_before_and_after_save(self, tmp_path: Path) -> None:
+        # AE 2026 stores 1/3, 2/3, 0.123456789 as .33333 .66667 .12346 and
+        # reads them back as these float32 values, in the session and
+        # after a reopen.
+        expected = [0.3333300054073334, 0.6666699647903442, 0.12346000224351883]
+        project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")
+        doc.fill_color = [1 / 3, 2 / 3, 0.123456789]
+        assert doc.fill_color == expected
+        out = tmp_path / "modified.aep"
+        project.save(out)
+        _project2, doc2 = _get_text_document(out, "type_text")
+        assert doc2.fill_color == expected
+
+
+class TestRoundtripAutoLeading:
+    """Auto leading is the float32 product AE reports."""
+
+    def test_float32_product(self, tmp_path: Path) -> None:
+        # AE 2026: 1296 px reads 1555.2000732421875, the double product
+        # would give 1555.1999511718750 in float32.
+        project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")
+        assert doc.auto_leading
+        doc.font_size = 1296.0
+        assert doc.leading == 1555.2000732421875
+        out = tmp_path / "modified.aep"
+        project.save(out)
+        _project2, doc2 = _get_text_document(out, "type_text")
+        assert doc2.leading == 1555.2000732421875
+
+    def test_huge_size_reads_infinite_leading(self) -> None:
+        # Past the float32 range the product overflows rather than raising.
+        _project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")
+        doc.font_size = 1e39
+        assert doc.leading == float("inf")
+
+
+class TestRoundtripTextReals:
+    """Text reals are rounded when set and read as float32, as in AE."""
+
+    @pytest.mark.parametrize(
+        ("attr", "value", "expected"),
+        [
+            ("font_size", 12.3456789, 12.345680236816406),
+            ("font_size", 12.999995, 12.999990463256836),
+            ("font_size", 36.000005, 36.0),
+            ("baseline_shift", -0.000001, 0.0),
+            ("stroke_width", 1.234565, 1.234570026397705),
+            ("tsume", 0.6666666, 0.6666699647903442),
+            ("leading", 14.141414, 14.141409873962402),
+            ("first_line_indent", -3.141592653, -3.141590118408203),
+            ("space_after", 0.999995, 0.9999899864196777),
+        ],
+    )
+    def test_same_before_and_after_save(
+        self, tmp_path: Path, attr: str, value: float, expected: float
+    ) -> None:
+        # AE 2026 reads these back, in the session and after a reopen.
+        project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")
+        setattr(doc, attr, value)
+        assert getattr(doc, attr) == expected
+        out = tmp_path / "modified.aep"
+        project.save(out)
+        _project2, doc2 = _get_text_document(out, "type_text")
+        assert getattr(doc2, attr) == expected
+
 
 class TestRoundtripText:
     """Roundtrip tests for TextDocument.text."""
@@ -171,6 +236,26 @@ class TestBoxText:
         _p2, doc2 = _get_text_document(out, "type_text")
         assert doc2.box_text is True
         assert doc2.box_text_size == [320.0, 180.0]
+
+    def test_box_values_rounded_on_save(self, tmp_path: Path) -> None:
+        # AE 2026 keeps box values as float32 until it saves them to five
+        # decimals, and reads these in the session and after a reopen.
+        project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")
+        doc.box_text_size = [200.999995, 100.0000049]
+        doc.box_text_pos = [0.999995, -2.0000049]
+        doc.box_inset_spacing = 0.999995
+        doc.box_first_baseline_alignment_minimum = 12.345675
+        assert doc.box_text_size == [201.0, 100.00000762939453]
+        assert doc.box_text_pos == [0.9999949932098389, -2.000005006790161]
+        assert doc.box_inset_spacing == 0.9999949932098389
+        assert doc.box_first_baseline_alignment_minimum == 12.345675468444824
+        out = tmp_path / "box.aep"
+        project.save(out)
+        _p2, doc2 = _get_text_document(out, "type_text")
+        assert doc2.box_text_size == [201.00001525878906, 100.00000762939453]
+        assert doc2.box_text_pos == [0.9999899864196777, -2.0000100135803223]
+        assert doc2.box_inset_spacing == 0.9999899864196777
+        assert doc2.box_first_baseline_alignment_minimum == 12.345680236816406
 
     def test_box_text_pos_requires_box(self) -> None:
         _project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")

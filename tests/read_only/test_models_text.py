@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import get_comp
+from conftest import get_comp, load_expected, parse_project
+from helpers import get_text_documents_from_json
 
 from py_aep import parse as parse_aep
 from py_aep.enums import (
@@ -55,6 +56,50 @@ class TestBoxOverflow:
         # ExtendScript reads undefined for point text.
         _project, doc = _get_text_document(SAMPLES_DIR / "type.aep", "type_text")
         assert doc.box_overflow is None
+
+
+class TestTextReals:
+    """Text values read as the float32 AE reads."""
+
+    @pytest.mark.parametrize(
+        ("attr", "key"),
+        [
+            ("font_size", "fontSize"),
+            ("baseline_shift", "baselineShift"),
+            ("horizontal_scale", "horizontalScale"),
+            ("vertical_scale", "verticalScale"),
+            ("tsume", "tsume"),
+            ("stroke_width", "strokeWidth"),
+            ("leading", "leading"),
+            ("first_line_indent", "firstLineIndent"),
+            ("start_indent", "startIndent"),
+            ("end_indent", "endIndent"),
+            ("space_before", "spaceBefore"),
+            ("space_after", "spaceAfter"),
+            ("box_text_size", "boxTextSize"),
+            ("box_text_pos", "boxTextPos"),
+            ("box_inset_spacing", "boxInsetSpacing"),
+            (
+                "box_first_baseline_alignment_minimum",
+                "boxFirstBaselineAlignmentMinimum",
+            ),
+        ],
+    )
+    def test_matches_ae(self, attr: str, key: str) -> None:
+        # Set in AE 2026 with more than five decimals, then saved and
+        # reopened. The dump keeps 15 significant digits.
+        want = get_text_documents_from_json(
+            load_expected(TEXT_SAMPLES_DIR, "text_layout_extents")
+        )["Reals"]
+        project = parse_project(TEXT_SAMPLES_DIR / "text_layout_extents.aep")
+        layer = next(
+            ly
+            for c in project.compositions
+            for ly in c.text_layers
+            if ly.name == "Reals"
+        )
+        got = getattr(layer.text.source_text.value, attr)
+        assert got == pytest.approx(want[key], rel=1e-13, abs=1e-13)
 
 
 class TestTextDocumentParsing:
