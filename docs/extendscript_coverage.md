@@ -41,8 +41,10 @@ Note:
     `saveProjectOnCrash`, `settings`, and every `Application` method (undo
     groups, dialogs, watch folders, tasks, memory limits). `app.open()` and
     `app.newProject()` correspond to `py_aep.parse()` and `py_aep.new()`.
-    The installed-effect names are available as `Project.effect_names`;
-    `app.effects`'s per-effect category and version are not parsed.
+    `Project.effect_names` lists the effects the project uses, and
+    `PropertyGroup.add_property` adds any of the effects that ship with After
+    Effects, but no list of installed effects with their category and
+    version is exposed.
 
 Note:
     `Project` runtime members: `dirty`, `selection`, `toolType`, `close()`,
