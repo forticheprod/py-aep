@@ -12,7 +12,8 @@ from py_aep.cos.cos import (
     IndirectReference,
     Stream,
 )
-from py_aep.cos.serializer import serialize
+from py_aep.cos.descriptors import cos_f32, cos_float
+from py_aep.cos.serializer import cos_real, serialize
 
 
 class TestCosParserPrimitives:
@@ -275,6 +276,69 @@ class TestCosSerializer:
     def test_serialize_float(self) -> None:
         result = serialize(3.14)
         assert b"3.14" in result
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (1 / 3, b".33333"),
+            (0.123455, b".12346"),
+            (0.123445, b".12345"),
+            (-0.5, b"-.5"),
+            (9.0, b"9.0"),
+            (1e10, b"10000000000.0"),
+            (1e-7, b"0.0"),
+            (-1e-7, b"0.0"),
+            (0.1234449999, b".12345"),
+            (0.5000049, b".5"),
+            (0.000995, b".001"),
+            (0.999995, b".99999"),
+            (12.999995, b"12.99999"),
+            (-1.999995, b"-1.99999"),
+        ],
+    )
+    def test_real_has_at_most_five_decimals(
+        self, value: float, expected: bytes
+    ) -> None:
+        # What AE 2026 writes for these values: seven decimals, then half
+        # up to five, no carry into the units, no exponent, no signed zero.
+        assert serialize(value).strip() == expected
+
+    def test_cos_real_rounds_like_the_writer(self) -> None:
+        assert cos_real(1 / 3) == 0.33333
+        assert cos_real(0.123455) == 0.12346
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (36.000005, 36.0),
+            (12.345675, 12.34568),
+            (2.0000049, 2.00001),
+            (12.3456789, 12.34568),
+            (1e39, 1e39),
+        ],
+    )
+    def test_set_value_rounds_its_float32(self, value: float, expected: float) -> None:
+        # AE 2026 stores these when a text value is set. 1e39 is past the
+        # float32 range and is kept a double.
+        assert cos_float(value) == expected
+
+    @pytest.mark.parametrize(
+        ("stored", "expected"),
+        [
+            (2.71828, 2.7182798385620117),
+            (0.66667, 0.6666699647903442),
+            (7.65432, 7.654320240020752),
+            (1.23457, 1.234570026397705),
+            (-3.14159, -3.141590118408203),
+            (12.34568, 12.345680236816406),
+            (36.0, 36.0),
+            (1e39, float("inf")),
+        ],
+    )
+    def test_reads_the_float32_ae_reads(self, stored: float, expected: float) -> None:
+        # What AE 2026 reads for these stored reals, the first three one
+        # float32 step from the nearest.
+        assert cos_f32(stored) == expected
 
 
 # ---------------------------------------------------------------------------
