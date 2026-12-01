@@ -94,6 +94,17 @@ def test_every_matrix_layer_composes_or_refuses(docs) -> None:
     assert composed_count >= 37
 
 
+@pytest.mark.parametrize("name", ["M_W300", "M_FAUXB"])
+def test_first_baseline_matches_the_cache_exactly(docs, name: str) -> None:
+    # AE keeps the ascent as a 16.16 fraction of the em, rounded down, the
+    # faux bold bump included: Myriad at 36 px caches 25.55969, faux bold
+    # 26.04529. The cache keeps five decimals.
+    _spans, cached_baselines = _cached_line_data(docs[name])
+    assert compose_lines(docs[name]).baselines[0] == pytest.approx(
+        cached_baselines[0], abs=5e-6
+    )
+
+
 def test_refusal_reasons_are_specific(docs) -> None:
     for name, needle in REFUSED.items():
         with pytest.raises(CompositionUnsupported, match=needle):

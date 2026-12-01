@@ -18,9 +18,10 @@ layout caches (37/37 matrix layers reproduce AE's exact breaks; see
   each paragraph's first line additionally subtracts the first-line
   indent.
 * Vertical clip: keep lines while `baseline <= box height`, with the
-  first baseline at `inset + ascender x size` (ascender = the lowercase
-  'd' glyph height, CoolType's notion of ascent) and subsequent
-  baselines adding the line leading (auto leading = 1.2 x size).
+  first baseline at `inset + ascender x size`, the ascender being the
+  lowercase 'd' glyph height as a 16.16 fraction of the em rounded down,
+  and subsequent baselines adding the line leading, auto leading being
+  1.2 x size.
 
 Anything outside the verified envelope raises
 [CompositionUnsupported][] - the resolver refuses rather than guesses.
@@ -34,6 +35,7 @@ Python 3.7 (no wheels), where the resolver reports unsupported.
 
 from __future__ import annotations
 
+import math
 import unicodedata
 from typing import TYPE_CHECKING
 
@@ -61,6 +63,8 @@ if TYPE_CHECKING:
 
 _AUTO_LEADING_FACTOR = 1.2
 _FAUX_BOLD_ADVANCE = 0.027
+# Half the faux bold advance, the ascent bump, in 1/65536 of the em.
+_FAUX_BOLD_ASCENT = math.floor(_FAUX_BOLD_ADVANCE / 2 * 65536)
 _SMALL_CAPS_SCALE = 0.7
 
 
@@ -421,7 +425,10 @@ def compose_lines(doc: TextDocument) -> ComposedLines:
 
     # The inset shrinks the usable width but does NOT shift the first
     # baseline (probed M_INSET8); faux bold raises the ascent by half
-    # its advance bump (probed M_FAUXB).
+    # its advance bump (probed M_FAUXB). AE keeps the ascent and the bump
+    # as 16.16 fractions of the em, each rounded down. 0.71 is
+    # 46530/65536, so Myriad at 36 px has its first baseline at 25.55969,
+    # and with faux bold, (46530 + 884)/65536, at 26.04529, as AE caches.
     baselines: list[float] = []
     y = 0.0
     for line_no, (start, end) in enumerate(spans):
@@ -429,9 +436,10 @@ def compose_lines(doc: TextDocument) -> ComposedLines:
         if line_no == 0:
             y += max(
                 (
-                    _ascender_ratio(s.font)
-                    + (_FAUX_BOLD_ADVANCE / 2 if s.fauxbold else 0.0)
+                    math.floor(_ascender_ratio(s.font) * 65536)
+                    + (_FAUX_BOLD_ASCENT if s.fauxbold else 0)
                 )
+                / 65536
                 * s.size
                 for s in line_styles
             )
