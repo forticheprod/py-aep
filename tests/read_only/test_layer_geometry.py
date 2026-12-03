@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from conftest import parse_project
+from helpers import parse_project_fresh
 
 from py_aep.resolvers.shape_bounds import BoxAccumulator
 from py_aep.svg.fonts import font_version_string
@@ -26,6 +27,7 @@ CAMERAS_AEP = SAMPLES_DIR / "camera_rigs.aep"
 SHAPES_AEP = SAMPLES_DIR / "shape_source_rect.aep"
 AUTO_ORIENT_AEP = SAMPLES_DIR / "auto_orient.aep"
 TEXT_INK_AEP = SAMPLES_DIR / "text_ink.aep"
+TEXT_INK_LAYOUT_AEP = SAMPLES_DIR / "text_ink_layout.aep"
 
 POINTS = [[0.0, 0.0], [100.0, 50.0], [960.0, 540.0]]
 CAMERA_POINTS = [[0.0, 0.0], [100.0, 50.0], [200.0, 100.0]]
@@ -407,3 +409,43 @@ class TestTextSourceRect:
         for side in ("top", "left", "width", "height"):
             # AE measures in single precision.
             assert got[side] == pytest.approx(want[side], abs=1e-3), side
+
+
+_LAYOUT_TRUTH = _fixture("text_ink_layout_probe.json")
+
+
+class TestTextSourceRectFromSavedLayout:
+    """Ink boxes of text the composer does not lay out, placed at the pens of
+    the layout AE saved (`text_ink_layout.aep`, built headlessly in AE 2026
+    with its `sourceRectAtTime` read back): kerning kinds, tsume, baseline
+    shift, ligatures, tabs, an emoji, box alignment and CFF control points."""
+
+    @pytest.fixture(scope="class")
+    def comp(self):
+        project = parse_project(TEXT_INK_LAYOUT_AEP)
+        return next(c for c in project.compositions if c.name == "TEXT_INK_LAYOUT")
+
+    @pytest.mark.parametrize("name", sorted(set(_LAYOUT_TRUTH) - {"box_elc"}))
+    @pytest.mark.parametrize("extents", [False, True])
+    def test_matches_ae(self, comp, name: str, extents: bool) -> None:
+        layer = _layer(comp, name)
+        _skip_unless_fonts_match(layer)
+        want = _LAYOUT_TRUTH[name]["ext" if extents else "noext"]
+        got = layer.source_rect_at_time(0.0, extents)
+        for side in ("top", "left", "width", "height"):
+            assert got[side] == pytest.approx(want[side], abs=4e-5), side
+
+    def test_every_line_composer_is_refused(self, comp) -> None:
+        # AE saves the single-line composer's breaks for this box and draws
+        # "jumps" on the third line.
+        with pytest.raises(NotImplementedError, match="every-line composer"):
+            _layer(comp, "box_elc").source_rect_at_time(0.0, False)
+
+    def test_edited_text_is_refused(self) -> None:
+        project = parse_project_fresh(TEXT_INK_LAYOUT_AEP)
+        comp = next(c for c in project.compositions if c.name == "TEXT_INK_LAYOUT")
+        layer = _layer(comp, "optical")
+        _skip_unless_fonts_match(layer)
+        layer.text["ADBE Text Document"].value.text = "Tea WAVE yoyx"
+        with pytest.raises(NotImplementedError, match="optical kerning"):
+            layer.source_rect_at_time(0.0, False)

@@ -241,23 +241,23 @@ def _record_origin(record: Any) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-def _line_pens(node: dict[str, Any]) -> tuple[list[float], list[float]]:
-    """A `/L` record's pen x at each glyph and past the last, and the
-    baseline offset of each glyph.
+def _glyph_runs(node: dict[str, Any]) -> list[tuple[list[float], float, list[int]]]:
+    """The `/G` glyph runs of a `/L` record, as `(pens, baseline, glyphs)`.
 
-    Read from the `/G` glyph runs of its `/S` segments, the run's pen
-    positions `G "21" "1"` from the run origin `G "0" "0"`, itself from the
-    segment origin `S "0" "0"`. They hold the tracking, kerning, tsume,
+    `pens` holds the pen x at each glyph and past the last, `baseline` the
+    run's baseline offset, both from the line origin, and `glyphs` the
+    glyph indices of the run's font. The pens are the run's positions
+    `G "21" "1"` from the run origin `G "0" "0"`, itself from the segment
+    origin `S "0" "0"`. They hold the tracking, kerning, tsume,
     justification, indents and baseline shift AE reports. AE does not
     report a positive offset of a run's first glyph, 0.0357 for a T and
-    1.62 for a j at 36 px, but reports the negative one tsume gives.
-    Measured on AE 2026.
+    1.62 for a j at 36 px, nor draws the glyph there, but reports the
+    negative one tsume gives. Measured on AE 2026.
     """
-    pens: list[float] = []
-    baselines: list[float] = []
+    out: list[tuple[list[float], float, list[int]]] = []
     segments = cos_get(node, "6")
     if not isinstance(segments, list):
-        return pens, baselines
+        return out
     for segment in segments:
         segment_x, segment_y = _record_origin(segment)
         runs = cos_get(segment, "6")
@@ -268,12 +268,28 @@ def _line_pens(node: dict[str, Any]) -> tuple[list[float], list[float]]:
             if not isinstance(positions, list) or not positions:
                 continue
             run_x, run_y = _record_origin(run)
-            lead = max(0.0, float(positions[0]))
-            if pens:
-                pens.pop()
-            for position in positions:
-                pens.append(segment_x + run_x + float(position) - lead)
-            baselines.extend([segment_y + run_y] * (len(positions) - 1))
+            x = segment_x + run_x - max(0.0, float(positions[0]))
+            glyphs = cos_get(run, "21", "0")
+            out.append(
+                (
+                    [x + float(position) for position in positions],
+                    segment_y + run_y,
+                    glyphs if isinstance(glyphs, list) else [],
+                )
+            )
+    return out
+
+
+def _line_pens(node: dict[str, Any]) -> tuple[list[float], list[float]]:
+    """A `/L` record's pen x at each glyph and past the last, and the
+    baseline offset of each glyph (see `_glyph_runs`)."""
+    pens: list[float] = []
+    baselines: list[float] = []
+    for run_pens, baseline, _glyphs in _glyph_runs(node):
+        if pens:
+            pens.pop()
+        pens.extend(run_pens)
+        baselines.extend([baseline] * (len(run_pens) - 1))
     return pens, baselines
 
 

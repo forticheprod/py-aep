@@ -1216,17 +1216,7 @@ class TextDocument:
         raw = _raw_text(self)
         visible = _visible_length(self)
         box = self.box_text
-        offset_x = 0.0
-        offset_y = 0.0
-        if box:
-            # A box's cache origins start at its top-left corner moved in by
-            # the inset (probed AE 2026: a 220x140 centered box reports
-            # -110/-70).
-            box_pos = self.box_text_pos
-            if box_pos is not None:
-                inset = self.box_inset_spacing
-                offset_x = box_pos[0] + inset
-                offset_y = box_pos[1] + inset
+        offset_x, offset_y = self._cache_origin()
         out: list[float] = []
         for (start, end), node in zip(spans, nodes):
             pens, baselines = _line_pens(node)
@@ -1271,6 +1261,16 @@ class TextDocument:
                 ]
             )
         return out
+
+    def _cache_origin(self) -> tuple[float, float]:
+        """Where the layout cache's line origins start, in layer coordinates."""
+        box_pos = self.box_text_pos if self.box_text else None
+        if box_pos is None:
+            return 0.0, 0.0
+        # A box's cache origins start at its top-left corner moved in by the
+        # inset (probed AE 2026: a 220x140 centered box reports -110/-70).
+        inset = self.box_inset_spacing
+        return box_pos[0] + inset, box_pos[1] + inset
 
     @property
     def paragraph_ranges(self) -> list[dict[str, int]]:
