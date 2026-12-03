@@ -110,6 +110,26 @@ class TestBaselineLocs:
                 checked += 1
         assert checked
 
+    def test_optical_kerning_matches_ae(self) -> None:
+        # AE works optical kerning out from the glyph outlines and keeps it
+        # only in the glyph runs.
+        expected = get_text_documents_from_json(
+            load_expected(SAMPLES_DIR, "text_layout_extents")
+        )
+        project = parse_project(SAMPLES_DIR / "text_layout_extents.aep")
+        checked = 0
+        for comp in project.compositions:
+            for layer in comp.text_layers:
+                if not layer.name.startswith("Optical"):
+                    continue
+                doc = layer.text["ADBE Text Document"].value
+                kern = doc.character_range(1).auto_kern_type
+                assert kern == AutoKernType.OPTICAL_KERN, layer.name
+                want = expected[layer.name]["baselineLocs"]
+                assert doc.baseline_locs == pytest.approx(want, abs=4e-5), layer.name
+                checked += 1
+        assert checked == 10
+
 
 class TestUsedFonts:
     """Project.used_fonts vs AE's usedFonts dump."""
