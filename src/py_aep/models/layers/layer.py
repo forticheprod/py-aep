@@ -264,7 +264,7 @@ class Layer(PropertyGroup):
         but opens a file holding 1000000 %; py_aep accepts any stretch the
         file's signed 32-bit ratio can hold.
         """
-        return cast("float", self._ldta.stretch)
+        return self._ldta.stretch
 
     @stretch.setter
     def stretch(self, value: float) -> None:
@@ -352,7 +352,7 @@ class Layer(PropertyGroup):
         self._containing_comp = containing_comp
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         ldta: LdtaChunk,
@@ -474,9 +474,9 @@ class Layer(PropertyGroup):
             f"name={self.name!r})"
         )
 
-    @PropertyBase.name.setter  # type: ignore[attr-defined]
+    @PropertyBase.name.setter
     def name(self, value: str) -> None:
-        PropertyBase.name.fset(self, value)  # type: ignore[attr-defined]
+        PropertyBase.name.fset(self, value)
         self._ldta.layer_name = value
         # AE sets _layer_flags_0 bit 0 only for a SOURCE-BACKED layer whose name
         # differs from the source item's name. It stays 0 for sourceless layers
@@ -1323,7 +1323,7 @@ class Layer(PropertyGroup):
         comp._project._ensure_used_in_linked()
         source = self._source_item
         if source is not None and hasattr(source, "_used_in"):
-            _unregister_source_usage(source, comp, exclude=self)  # type: ignore[arg-type]
+            _unregister_source_usage(source, comp, exclude=self)  # ty: ignore[invalid-argument-type]
 
         # Remove chunk block from comp's chunk list
         start, end = comp._layer_block_slice(self)

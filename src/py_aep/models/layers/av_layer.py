@@ -257,7 +257,7 @@ class AVLayer(Layer):
     """The ID of the source item for this layer. 0 for a text layer. Read-only."""
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         name: str,
@@ -384,7 +384,7 @@ class AVLayer(Layer):
         source = self.source
         if source is None:
             return False
-        if hasattr(source, "main_source") and source.main_source.is_still:
+        if hasattr(source, "main_source") and source.main_source.is_still:  # ty: ignore[missing-attribute]
             return False
         if self.time_remap_enabled:
             return False

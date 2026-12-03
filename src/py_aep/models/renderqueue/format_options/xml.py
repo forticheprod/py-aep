@@ -200,7 +200,7 @@ class ParamsDict(Dict[str, str]):
         if self._owner is not None:
             self._owner._on_param_removed(key)
 
-    def update(self, *args: Any, **kwargs: str) -> None:  # type: ignore[override]
+    def update(self, *args: Any, **kwargs: str) -> None:
         for key, value in dict(*args, **kwargs).items():
             self[key] = value
 
@@ -209,7 +209,7 @@ class ParamsDict(Dict[str, str]):
             self[key] = default
         return self[key]
 
-    def pop(self, key: str, *default: str) -> str:  # type: ignore[override]
+    def pop(self, key: str, *default: str) -> str:  # ty: ignore[incompatible-method-override]
         try:
             value = self[key]
         except KeyError:
@@ -231,7 +231,7 @@ class ParamsDict(Dict[str, str]):
 
     # `|` (__or__) needs no override: it returns a new plain dict rather
     # than mutating, so it cannot desync the XML. Only `|=` does.
-    def __ior__(self, other: Any) -> ParamsDict:  # type: ignore[override,misc]
+    def __ior__(self, other: Any) -> ParamsDict:
         self.update(other)
         return self
 
@@ -477,7 +477,7 @@ class XmlFormatOptions(FormatOptionsBase):
 
     # -- read helpers ------------------------------------------------------
 
-    def _enum_param(self, key: str, enum_cls: type) -> object:
+    def _enum_param(self, key: str, enum_cls: type[IntEnum]) -> object:
         """Look up an Adobe param and convert to an enum or int.
 
         Returns `None` when the param is absent or non-numeric.

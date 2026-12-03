@@ -94,7 +94,7 @@ class LightLayer(Layer):
     """The ID of the layer used as a light source. `0` if none."""
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         name: str,

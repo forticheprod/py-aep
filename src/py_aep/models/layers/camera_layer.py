@@ -72,7 +72,7 @@ class CameraLayer(Layer):
         return default_camera_zoom(comp.width, comp.pixel_aspect)
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         name: str,

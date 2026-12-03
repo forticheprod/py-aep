@@ -18,7 +18,7 @@ from ..ae_version import get_ae_version_major
 from .validators import validate_bool, validate_enum
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Iterator
+    from typing import Any, Callable, Generator
 
 T = TypeVar("T")
 
@@ -36,7 +36,7 @@ _materialization_allowed: ContextVar[bool] = ContextVar(
 
 
 @contextlib.contextmanager
-def _suppress_materialization() -> Iterator[None]:
+def _suppress_materialization() -> Generator[None, None, None]:
     """Forbid descriptor writes for the current context.
 
     Parser entry points are decorated with this so any descriptor
@@ -149,7 +149,7 @@ class ChunkField(Generic[T]):
         *,
         transform: Callable[..., Any] | None = None,
         reverse: Callable[..., Any] | None = None,
-        read_only: bool = False,
+        read_only: builtins.bool = False,
         validate: Callable[..., None] | None = None,
         default: Any = _SENTINEL,
         pre_set: str | None = None,
@@ -246,7 +246,7 @@ class ChunkField(Generic[T]):
                 self.post_set(obj)
 
     # NOTE: this shadows the builtin `bool` inside the class body, so
-    # annotations below it must spell it `builtins.bool`.
+    # annotations in the class must spell it `builtins.bool`.
     @classmethod
     def bool(
         cls, chunk_attr: str, field: str, **kwargs: Any
@@ -299,7 +299,7 @@ class ChunkField(Generic[T]):
         if "reverse" not in kwargs:
             kwargs["reverse"] = getattr(enum_cls, "to_binary", int)
         if allow_out_of_enum_values:
-            kwargs["transform"] = enum_or_raw(kwargs["transform"])
+            kwargs["transform"] = enum_or_raw(kwargs["transform"])  # ty: ignore[invalid-argument-type]
             if not kwargs.get("read_only"):
                 kwargs.setdefault("validate", validate_enum(enum_cls))
         return cls(chunk_attr, field, **kwargs)

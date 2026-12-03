@@ -394,7 +394,7 @@ uv run pytest
 uv run pytest --cov=src/py_aep --cov-report html --cov-report term:skip-covered
 
 # Type checking
-uv run mypy src/py_aep
+uv run ty check src/py_aep
 
 # Linting and formatting
 uv run ruff check src/ tests/ ; uv run ruff format src/ tests/
@@ -752,7 +752,7 @@ Test samples should be minimal and focused:
 
 ### Python Conventions
 
-- **Type hints**: All functions must have type hints (`disallow_untyped_defs = true`)
+- **Type hints**: All functions must have type hints (ruff `ANN` rules)
 - **Imports**: Use `from __future__ import annotations` in every file; modern type syntax (`list[int]` not `List[int]`)
 - **Conditional imports**: Use `TYPE_CHECKING` to avoid circular imports
 - **Naming**: `snake_case` for functions/variables, `PascalCase` for classes
@@ -778,7 +778,7 @@ Test samples should be minimal and focused:
 uv run ruff check src/ tests/ ; uv run ruff format src/ tests/
 
 # Type checking
-uv run mypy src/py_aep
+uv run ty check src/py_aep
 ```
 
 ## Documentation

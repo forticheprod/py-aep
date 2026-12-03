@@ -516,7 +516,7 @@ class CompItem(AVItem):
     # aspect. Building them before a change builds them at the size the file
     # has, so `save` writes the ones the change moves where they were, as AE
     # does.
-    width = ChunkField[int](
+    width = ChunkField[int](  # ty: ignore[invalid-assignment]
         "_cdta",
         "width",
         validate=validate_footage_dimension,
@@ -524,7 +524,7 @@ class CompItem(AVItem):
     )
     """The width of the item in pixels. Read / Write."""
 
-    height = ChunkField[int](
+    height = ChunkField[int](  # ty: ignore[invalid-assignment]
         "_cdta",
         "height",
         validate=validate_footage_dimension,
@@ -598,7 +598,7 @@ class CompItem(AVItem):
         and current time are requantized onto the new frame grid; layer
         timing and nested compositions are left untouched.
         """
-        return cast("float", self._cdta.frame_rate)
+        return self._cdta.frame_rate
 
     @frame_rate.setter
     def frame_rate(self, value: float) -> None:
@@ -759,7 +759,7 @@ class CompItem(AVItem):
         _validate_number(min=1, integer=True)(value)
         self.duration = value / _grid_rate(self._cdta)
 
-    pixel_aspect = ChunkField[float](
+    pixel_aspect = ChunkField[float](  # ty: ignore[invalid-assignment]
         "_cdta",
         "pixel_aspect",
         validate=validate_pixel_aspect,
@@ -1247,7 +1247,7 @@ class CompItem(AVItem):
             for source_id in new_comp._source_ids_for_linking():
                 source = project.items.get(source_id)
                 if source is not None and hasattr(source, "_used_in"):
-                    source._used_in.add(new_comp)
+                    source._used_in.add(new_comp)  # ty: ignore[missing-attribute]
 
         return new_comp
 
@@ -2060,7 +2060,7 @@ class CompItem(AVItem):
             effect_param_defs=self._project._effect_param_defs,
         )
         self._insert_layer(layer)
-        return cast("AVLayer", layer)
+        return layer
 
     def add_shape(self) -> ShapeLayer:
         """Create a new empty shape layer at the top of the layer stack.
@@ -2079,7 +2079,7 @@ class CompItem(AVItem):
             effect_param_defs=self._project._effect_param_defs,
         )
         self._insert_layer(layer)
-        return cast("ShapeLayer", layer)
+        return layer
 
     def add_camera(
         self,
@@ -2276,7 +2276,7 @@ class CompItem(AVItem):
         if hasattr(item, "_used_in"):
             item._used_in.add(self)
 
-        return cast("AVLayer", layer)
+        return layer
 
     def precompose(
         self,
@@ -2612,7 +2612,7 @@ class CompItem(AVItem):
         if hasattr(footage, "_used_in"):
             footage._used_in.add(self)
 
-        return cast("AVLayer", layer)
+        return layer
 
     def _build_text_btds(
         self,
@@ -2698,7 +2698,7 @@ class CompItem(AVItem):
             effect_param_defs=self._project._effect_param_defs,
         )
         self._insert_layer(layer)
-        return cast("TextLayer", layer)
+        return layer
 
     def add_text(
         self,

@@ -28,6 +28,7 @@ Index semantics (probed against AE 26.3, see
 
 from __future__ import annotations
 
+import builtins
 import copy
 from typing import TYPE_CHECKING, Generic, TypeVar, cast, overload
 
@@ -920,7 +921,7 @@ class RangeField(Generic[T]):
         gate: str | None = None,
         reverse: Callable[..., Any] | None = None,
         validate: Callable[..., None] | None = None,
-        read_only: bool = False,
+        read_only: builtins.bool = False,
     ) -> None:
         self.kind = kind
         self.key = key
@@ -968,14 +969,14 @@ class RangeField(Generic[T]):
         obj._propagate()
 
     @classmethod
-    def bool(cls, kind: str, key: str, **kwargs: Any) -> RangeField[bool]:
+    def bool(cls, kind: str, key: str, **kwargs: Any) -> RangeField[builtins.bool]:
         """Create a RangeField for boolean style flags."""
         return cast(
             "RangeField[bool]", cls(kind, key, transform=bool, reverse=bool, **kwargs)
         )
 
     @classmethod
-    def float(cls, kind: str, key: str, **kwargs: Any) -> RangeField[float]:
+    def float(cls, kind: str, key: str, **kwargs: Any) -> RangeField[builtins.float]:
         """Create a RangeField that reads the float32 AE reads, rounded on
         write as AE stores a COS real."""
         if "reverse" not in kwargs:
@@ -986,7 +987,7 @@ class RangeField(Generic[T]):
         )
 
     @classmethod
-    def int(cls, kind: str, key: str, **kwargs: Any) -> RangeField[int]:
+    def int(cls, kind: str, key: str, **kwargs: Any) -> RangeField[builtins.int]:
         """Create a RangeField for integer-stored style keys.
 
         Coerces to `int` on read and rounds to the nearest integer on

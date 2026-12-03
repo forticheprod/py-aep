@@ -827,7 +827,7 @@ class OptiChunk(Chunk):
     ) -> OptiChunk:
         if cls is not OptiChunk:
             # Variant subclass - use its own read
-            return super().read(fp, size, chunk_type=chunk_type)  # type: ignore[return-value]  # returns Self
+            return super().read(fp, size, chunk_type=chunk_type)  # ty: ignore[invalid-explicit-return]  # returns Self
         if size < 6:
             return cls(chunk_type=chunk_type, data=read_bytes(fp, size))
         # Peek at discriminator (first 4 bytes = asset_type)

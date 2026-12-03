@@ -59,7 +59,7 @@ def _validate_has_alpha(value: object, instance: object | None = None) -> None:
     writing a mode over it would claim an alpha channel the media does not
     have. AE greys the whole alpha section out for such footage.
     """
-    if instance is not None and not instance.has_alpha:  # type: ignore[attr-defined]
+    if instance is not None and not instance.has_alpha:  # ty: ignore[missing-attribute]
         raise ValueError(
             "cannot set alpha_mode: the footage has no alpha channel "
             "(has_alpha is False)"

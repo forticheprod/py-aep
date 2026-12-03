@@ -64,7 +64,7 @@ class ParametricMeshLayer(AVLayer):
         self._update_options()
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         name: str,

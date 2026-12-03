@@ -549,7 +549,7 @@ class FileSource(FootageSource):
         return self._target_is_folder
 
     @property
-    def _is_sequence(self) -> bool:  # type: ignore[override]  # property over property
+    def _is_sequence(self) -> bool:
         return self._target_is_folder
 
     @property
@@ -647,7 +647,7 @@ class FileSource(FootageSource):
         return self._file_attributes
 
     @property
-    def _start_frame(self) -> int:  # type: ignore[override]  # ChunkField -> property
+    def _start_frame(self) -> int:  # ty: ignore[incompatible-property-override]  # ChunkField -> property
         """First frame of an image sequence.
 
         AE leaves the `sspc` field undefined for some sequences (every
@@ -659,7 +659,7 @@ class FileSource(FootageSource):
         return self._derived_frame(self._sspc.start_frame, 0)
 
     @property
-    def _end_frame(self) -> int:  # type: ignore[override]  # ChunkField -> property
+    def _end_frame(self) -> int:  # ty: ignore[incompatible-property-override]  # ChunkField -> property
         """Last frame of an image sequence. See `_start_frame`."""
         return self._derived_frame(self._sspc.end_frame, -1)
 

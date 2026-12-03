@@ -114,7 +114,7 @@ def requires_version(min_major: int) -> Callable[[F], F]:
             major = get_ae_version_major(self)
             if major < min_major:
                 raise AttributeError(
-                    f"{method.__name__}() requires AE {min_major}+ "
+                    f"{method.__name__}() requires AE {min_major}+ "  # ty: ignore[missing-attribute]
                     f"file format (file is AE {major})."
                 )
             return method(self, *args, **kwargs)

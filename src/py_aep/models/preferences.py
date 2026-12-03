@@ -366,8 +366,8 @@ def apply_text_style_prefs(document: TextDocument, preferences: Preferences) -> 
     fill = [number("Fill Red"), number("Fill Green"), number("Fill Blue")]
     if None not in fill:
         current_fill = document.fill_color or [0.0, 0.0, 0.0]
-        if any(differs(c, float(n)) for c, n in zip(current_fill, fill)):  # type: ignore[arg-type]
-            document.fill_color = [float(n) for n in fill]  # type: ignore[arg-type]
+        if any(differs(c, float(n)) for c, n in zip(current_fill, fill)):  # ty: ignore[invalid-argument-type]
+            document.fill_color = [float(n) for n in fill]  # ty: ignore[invalid-argument-type]
 
     tracking = number("Tracking")
     if tracking is not None and differs(document.tracking, tracking):
@@ -407,8 +407,8 @@ def apply_text_style_prefs(document: TextDocument, preferences: Preferences) -> 
             ]
             if None not in stroke:
                 current = document.stroke_color or [0.0, 0.0, 0.0]
-                if any(differs(c, float(n)) for c, n in zip(current, stroke)):  # type: ignore[arg-type]
-                    document.stroke_color = [float(n) for n in stroke]  # type: ignore[arg-type]
+                if any(differs(c, float(n)) for c, n in zip(current, stroke)):  # ty: ignore[invalid-argument-type]
+                    document.stroke_color = [float(n) for n in stroke]  # ty: ignore[invalid-argument-type]
 
 
 def default_still_out_point(preferences: Preferences) -> float | None:

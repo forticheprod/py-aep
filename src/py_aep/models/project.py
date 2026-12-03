@@ -162,7 +162,6 @@ if TYPE_CHECKING:
     from ..resolvers.media_probe import MediaInfo
     from ..resolvers.psd_styles import PsdLayerStyles
     from .items.av_item import AVItem
-    from .layers.av_layer import AVLayer
     from .layers.layer import Layer
     from .properties.mask_property_group import MaskPropertyGroup
     from .text.font_object import FontObject
@@ -688,7 +687,7 @@ class Project:
             for source_id in composition._source_ids_for_linking():
                 source = self.items.get(source_id)
                 if source is not None and hasattr(source, "_used_in"):
-                    source._used_in.add(composition)
+                    source._used_in.add(composition)  # ty: ignore[missing-attribute]
 
     @property
     def file(self) -> str:
@@ -1494,7 +1493,7 @@ class Project:
                 # `name_set` stays off - matching avoids both deltas. A
                 # clipping-run precomp instead bakes the base layer's name
                 # (still with `name_set` off) and stays uncollapsed.
-                group_layer = cast("AVLayer", comp.add(nested))
+                group_layer = comp.add(nested)
                 if spec.collapsed:
                     group_layer.collapse_transformation = True
                 if not spec.enabled:
@@ -1553,9 +1552,9 @@ class Project:
                     0.0,
                 ]
             if spec.is_adjustment:
-                cast("AVLayer", layer).adjustment_layer = True
+                layer.adjustment_layer = True
             if spec.preserve_transparency:
-                cast("AVLayer", layer).preserve_transparency = True
+                layer.preserve_transparency = True
             if spec.masks:
                 # A PSD vector-mask/shape-layer path: AE creates one mask
                 # per subpath (psd_vector_mask* fixtures).
@@ -2286,7 +2285,7 @@ class Project:
         """
         try:
             sfnm = find_by_list_type(chunks=self._rifx.chunks, list_type="sfnm")
-            name = find_by_type(chunks=sfnm.chunks, chunk_type="Utf8").value  # type: ignore[attr-defined]
+            name = find_by_type(chunks=sfnm.chunks, chunk_type="Utf8").value  # ty: ignore[missing-attribute]
         except ChunkNotFoundError:
             return "Solids"
         return name or "Solids"

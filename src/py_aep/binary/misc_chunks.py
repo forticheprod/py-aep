@@ -596,7 +596,7 @@ class PardChunk(Chunk):
     @name.setter
     def name(self, value: str) -> None:
         encoded = value.encode("utf-8", "surrogateescape")[:31]
-        self._raw_name = encoded + b"\x00" * (32 - len(encoded))  # type: ignore[misc]
+        self._raw_name = encoded + b"\x00" * (32 - len(encoded))
 
 
 @define
