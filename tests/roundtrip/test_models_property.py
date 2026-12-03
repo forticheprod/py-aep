@@ -2045,6 +2045,37 @@ class TestBakedBuiltinEffects:
             remap_layer_ref_tdpi(template, {owner: layer.id})
             assert _chunk_bytes(sspc) == _chunk_bytes(template), effect.match_name
 
+    def test_names_stored_in_another_language(self, tmp_path: Path) -> None:
+        """After Effects names a built-in effect and its params after the
+        installed plugin, whatever language saved the project. Measured on
+        AE 2026 in English with a project saved by a French AE."""
+        app = py_aep_new()
+        comp = app.project.root_folder.add_comp("c", 1920, 1080, 1.0, 10.0, 24.0)
+        layer = comp.add_solid([0.5, 0.5, 0.5], "fx", 1920, 1080)
+        exposure = layer.effects.add_property("ADBE Exposure2")
+        slider = layer.effects.add_property("ADBE Slider Control")
+        exposure["ADBE Exposure2-0003"].value = 1.0
+        slider["ADBE Slider Control-0001"].value = 5.0
+        # The names a French AE stores.
+        exposure._fnam_utf8.value = "Exposition"
+        exposure["ADBE Exposure2-0003"]._name_utf8.value = "Exposition"
+        exposure[
+            "ADBE Effect Built In Params"
+        ]._name_utf8.value = "Options de composition"
+        slider._fnam_utf8.value = "Paramètre glissière"
+        slider["ADBE Slider Control-0001"]._name_utf8.value = "Curseur"
+        out = tmp_path / "out.aep"
+        app.project.save(out)
+
+        effects = parse_aep(out).project.compositions[0].layers[0].effects
+        exposure, slider = effects.properties
+        assert exposure._fnam_utf8.value == "Exposition"
+        assert exposure.name == "Exposure"
+        assert exposure.properties[2].name == "Exposure"
+        assert exposure.properties[-1].name == "Compositing Options"
+        assert slider.name == "Slider Control"
+        assert slider.properties[0].name == "Slider"
+
     def test_layer_param_defaults_to_own_layer(self, tmp_path: Path) -> None:
         """After Effects 2026 points a fresh Set Matte's Take Matte From
         Layer at the layer the effect is on."""
