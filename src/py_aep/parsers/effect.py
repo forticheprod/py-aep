@@ -5,9 +5,10 @@ from __future__ import annotations
 import functools
 import logging
 import math
+from io import BytesIO
 from typing import TYPE_CHECKING, cast
 
-from ..binary.chunk import ContainerChunk
+from ..binary.chunk import ContainerChunk, read_chunks
 from ..binary.misc_chunks import PardChunk
 from ..binary.property_chunks import TdmnChunk, TdsbChunk, TdsnChunk
 from ..binary.scalar_chunks import Utf8Chunk
@@ -19,6 +20,8 @@ from ..binary.utils import (
     find_by_type,
     index_by_identity,
 )
+from ..data.builtin_effects import BUILTIN_EFFECTS
+from ..data.effect_controls import EXPRESSION_CONTROLS
 from ..data.effect_param_tdb4 import EFFECT_PARAM_TDB4
 from ..data.match_names import MATCH_NAME_TO_AUTO_NAME
 from ..enums import (
@@ -29,7 +32,7 @@ from ..enums import (
 from ..models.descriptors import _suppress_materialization
 from ..models.properties.overrides import _CANVARY_OVERRIDES, _PROPERTY_DEFAULTS
 from ..models.properties.property import Property
-from ..models.properties.property_group import PropertyGroup
+from ..models.properties.property_group import PropertyGroup, _baked_effect_def
 from ..synthesis.property import PropSpec
 from .utils import (
     get_chunks_by_match_name,
@@ -677,7 +680,41 @@ def parse_effect(
     for child in properties:
         child._parent_property = effect_group
 
+    # AE names a built-in effect and its params after the installed plugin,
+    # whatever language the project was saved in. Measured on AE 2026 in
+    # English with a project saved by a French AE.
+    display, english = _builtin_names(group_match_name)
+    if display is not None:
+        effect_group._auto_name = display
+    for child in properties:
+        if child.match_name == "ADBE Effect Built In Params":
+            name = "Compositing Options"
+        else:
+            name = english.get(child.match_name, "")
+        if name and child.name != name:
+            child._name = name
+
     return effect_group
+
+
+@functools.lru_cache(maxsize=None)
+def _builtin_names(match_name: str) -> tuple[str | None, dict[str, str]]:
+    """The English name of a built-in effect and its param names by match
+    name, or `None` and no names for an effect AE does not ship."""
+    control = EXPRESSION_CONTROLS.get(match_name)
+    if control is not None:
+        display = control["name"]
+        raw = bytes.fromhex(control["part"])
+        chunks = read_chunks(BytesIO(raw), len(raw))
+    elif match_name in BUILTIN_EFFECTS:
+        display = BUILTIN_EFFECTS[match_name]
+        chunks = _baked_effect_def(match_name).chunks
+    else:
+        return None, {}
+    names = {}
+    for param_match_name, param_def in parse_effect_param_defs(chunks, 0).items():
+        names[param_match_name] = param_def["name"]
+    return display, names
 
 
 _PARD_EXTRACTORS: dict[PropertyControlType, Callable[[Any, dict[str, Any]], None]] = {}
