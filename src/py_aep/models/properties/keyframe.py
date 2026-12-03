@@ -674,8 +674,8 @@ class Keyframe:
         """
         val = self._raw_value
         if self._property is not None and isinstance(val, (int, float, list)):
-            return cast("_ValueType", self._property._resolve_value(val))
-        return cast("_ValueType", val)
+            return self._property._resolve_value(val)
+        return val
 
     @property
     def _raw_value(self) -> _ValueType:

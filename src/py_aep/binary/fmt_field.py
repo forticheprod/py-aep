@@ -260,7 +260,7 @@ def _struct_info_uncached(cls: type) -> _StructInfo | None:
     optional_start: int | None = None
     items_info: tuple[str, type, int] | None = None
 
-    for f in fields(cls):
+    for f in fields(cls):  # ty: ignore[invalid-argument-type]
         if f.name in base_names:
             continue
         if f.metadata.get("items"):

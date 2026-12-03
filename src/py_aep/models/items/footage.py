@@ -56,34 +56,34 @@ class FootageItem(AVItem):
     """
 
     @property
-    def width(self) -> int:  # type: ignore[override]
+    def width(self) -> int:  # ty: ignore[incompatible-property-override]
         """The width of the item in pixels. Read-only."""
         return self._main_source._width
 
     @property
-    def height(self) -> int:  # type: ignore[override]
+    def height(self) -> int:  # ty: ignore[incompatible-property-override]
         """The height of the item in pixels. Read-only."""
         return self._main_source._height
 
     @property
-    def duration(self) -> float:  # type: ignore[override]
+    def duration(self) -> float:  # ty: ignore[incompatible-property-override]
         """The duration of the item in seconds. Still footages have a duration
         of 0. Read-only."""
         return self._main_source._duration
 
     @property
-    def frame_rate(self) -> float:  # type: ignore[override]
+    def frame_rate(self) -> float:  # ty: ignore[incompatible-property-override]
         """The frame rate of the item in frames-per-second. Read-only."""
         return self._main_source.display_frame_rate
 
     @property
-    def frame_duration(self) -> int:  # type: ignore[override]
+    def frame_duration(self) -> int:  # ty: ignore[incompatible-property-override]
         """The duration of the item in frames. Still footages have a duration
         of 0. Read-only."""
         return self._main_source._frame_duration
 
     @property
-    def pixel_aspect(self) -> float:  # type: ignore[override]
+    def pixel_aspect(self) -> float:
         """The pixel aspect ratio of the item (1.0 is square). Read / Write.
 
         Note:
@@ -183,7 +183,7 @@ class FootageItem(AVItem):
         self._name = main_source._resolve_name(_name_utf8.value)
 
     @property
-    def name(self) -> str:  # type: ignore[override]  # ChunkField -> property
+    def name(self) -> str:
         """The name of the item, as shown in the Project panel.
         Read / Write."""
         return self._name
@@ -227,7 +227,7 @@ class FootageItem(AVItem):
     def file(self) -> str | None:
         """The footage file path if its source is a [FileSource][], else `None`."""
         if hasattr(self._main_source, "file"):
-            return self._main_source.file
+            return self._main_source.file  # ty: ignore[invalid-explicit-return]
         return None
 
     def _consolidation_key(self) -> tuple[object, ...] | None:

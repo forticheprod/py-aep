@@ -94,7 +94,7 @@ from .settings import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, ClassVar, Iterator
+    from typing import Any, Callable, ClassVar, Generator
 
     from ...binary.chunk import Chunk
     from ...binary.render_chunks import RenderSettingsItem
@@ -188,7 +188,7 @@ def _set_xml_param_raw(om: OutputModule, param_key: str, value: int) -> None:
 # OM_SETTINGS: ExtendScript key -> (attribute, optional enum class)
 # ---------------------------------------------------------------------------
 
-OM_SETTINGS: dict[str, tuple[str, type | None]] = {
+OM_SETTINGS: dict[str, tuple[str, type[IntEnum] | None]] = {
     "Audio Bit Depth": ("_audio_bit_depth", AudioBitDepth),
     "Audio Channels": ("_audio_channels", AudioChannels),
     "Audio Sample Rate": ("_audio_sample_rate", AudioSampleRate),
@@ -934,7 +934,7 @@ class OutputModule:
             self._format_options = None
 
     @contextlib.contextmanager
-    def batch_edit(self) -> Iterator[OutputModule]:
+    def batch_edit(self) -> Generator[OutputModule, None, None]:
         """Edit several coupled settings as one transaction.
 
         Inside the block, per-write format validation and clamps are

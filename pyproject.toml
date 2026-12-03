@@ -42,7 +42,7 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "pytest-xdist>=3.0; python_version >= '3.8'",
-    "mypy>=1.0",
+    "ty>=1.0; python_version >= '3.8'",
     "ruff>=0.1",
     "types-PyYAML>=5.1",
 ]
@@ -90,30 +90,21 @@ select = [
     "B",      # flake8-bugbear
     "C4",     # flake8-comprehensions
     "UP",     # pyupgrade
+    "ANN",    # flake8-annotations
 ]
 ignore = [
     "E501",   # line too long (handled by formatter)
+    "ANN401", # any-type
 ]
 
-[tool.mypy]
-python_version = "3.9"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN"]
 
-[[tool.mypy.overrides]]
-module = "py_aep.cos.*"
-ignore_errors = true
+[tool.ty.environment]
+python-version = "3.9"
 
-[[tool.mypy.overrides]]
-module = "fontTools.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "uharfbuzz"
-ignore_missing_imports = true
+[tool.ty.analysis]
+replace-imports-with-any = ["fontTools.**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

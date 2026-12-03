@@ -36,7 +36,7 @@ class TextLayer(AVLayer):
     _auto_name: str = "Text"
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         name: str,

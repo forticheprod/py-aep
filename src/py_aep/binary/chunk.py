@@ -377,7 +377,7 @@ class DeferredListChunk(ListChunk):
         object.__setattr__(self, "_raw_ctx", raw_ctx)
         object.__setattr__(self, "_parsed_chunks", None)
 
-    @property  # type: ignore[override]
+    @property
     def chunks(self) -> list[Chunk]:
         parsed = self._parsed_chunks
         if parsed is None:
@@ -644,7 +644,7 @@ def _resolve_ldat_context(
     ):
         tdb4_sibling = ctx.parent_siblings[2]
         if hasattr(tdb4_sibling, "is_spatial"):
-            result["is_spatial"] = tdb4_sibling.is_spatial
+            result["is_spatial"] = tdb4_sibling.is_spatial  # ty: ignore[invalid-assignment]
     return result
 
 
@@ -655,7 +655,7 @@ def _resolve_tdum_context(
     if len(siblings) > 2:
         tdb4 = siblings[2]
         if hasattr(tdb4, "color") and hasattr(tdb4, "integer"):
-            return {"is_color": tdb4.color, "is_integer": tdb4.integer}
+            return {"is_color": tdb4.color, "is_integer": tdb4.integer}  # ty: ignore[invalid-explicit-return]
     return {}
 
 

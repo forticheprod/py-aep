@@ -23,7 +23,7 @@ def deprecated(message: str) -> Callable[..., Any]:
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> R:
             warnings.warn(
-                f"{func.__qualname__} is deprecated. {message}",
+                f"{func.__qualname__} is deprecated. {message}",  # ty: ignore[missing-attribute]
                 DeprecationWarning,
                 stacklevel=2,
             )

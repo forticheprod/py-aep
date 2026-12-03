@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 import struct
 import warnings
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple
 
 from ..data.psd_light_trig import LIGHT_TRIG
 from ..models.properties.gradient import (
@@ -98,7 +98,7 @@ class _Reader:
         return value
 
     def u4(self) -> int:
-        return cast("int", struct.unpack(">I", self.raw(4))[0])
+        return struct.unpack(">I", self.raw(4))[0]
 
     def key(self) -> str:
         n = self.u4()

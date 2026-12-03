@@ -438,7 +438,7 @@ class _PropertyValueList(list):
         new = list(cast("list[Any]", prop._stored_static_value()))
         new[index] = item
         prop.value = new
-        super().__setitem__(slice(None), prop.value)
+        super().__setitem__(slice(None), prop.value)  # ty: ignore[no-matching-overload]
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         # copy / deepcopy / pickle would rebuild the subclass by extending
@@ -1183,7 +1183,7 @@ class Property(PropertyBase):
         for chunk in self._tdbs.chunks:
             chunk.synthetic = value
             if hasattr(chunk, "chunks"):
-                for nested in chunk.chunks:
+                for nested in chunk.chunks:  # ty: ignore[not-iterable]
                     nested.synthetic = value
 
     def _ensure_reference_chunks(self) -> None:

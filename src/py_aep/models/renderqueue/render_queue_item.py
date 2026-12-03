@@ -52,6 +52,7 @@ from .settings import (
 )
 
 if TYPE_CHECKING:
+    from enum import IntEnum
     from typing import Any, Iterator
 
     from ..items.composition import CompItem
@@ -89,7 +90,7 @@ class _RenderSettingsView(SettingsView):
 # RENDER_SETTINGS: ExtendScript key -> (attribute, optional enum class)
 # ---------------------------------------------------------------------------
 
-RENDER_SETTINGS: dict[str, tuple[str, type | None]] = {
+RENDER_SETTINGS: dict[str, tuple[str, type[IntEnum] | None]] = {
     "3:2 Pulldown": ("_pulldown", PulldownSetting),
     "Color Depth": ("_color_depth", ColorDepthSetting),
     "Disk Cache": ("_disk_cache", DiskCacheSetting),

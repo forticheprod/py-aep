@@ -133,7 +133,7 @@ def _format_float(value: float) -> bytes:
     """
     if not math.isfinite(value):
         text = f"{value:.10g}"
-    elif value.is_integer():
+    elif value.is_integer():  # ty: ignore[missing-union-attribute]
         # Adding 0.0 drops the sign of a zero.
         text = f"{value + 0.0:.1f}"
     else:

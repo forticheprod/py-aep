@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Ruff
         uses: astral-sh/ruff-action@v3
-  mypy:
+  ty:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-quality')
     runs-on: ubuntu-latest
     steps:
@@ -24,10 +24,10 @@ jobs:
         uses: astral-sh/setup-uv@v7
       - name: Install dependencies
         run: uv sync --extra dev
-      - name: Type check with mypy
-        run: uv run mypy src/py_aep
+      - name: Type check with ty
+        run: uv run ty check src/py_aep
   lfs:
-    needs: [ruff, mypy]
+    needs: [ruff, ty]
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-quality')
     runs-on: ubuntu-latest
     steps:

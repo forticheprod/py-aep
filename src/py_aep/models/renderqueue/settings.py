@@ -111,11 +111,11 @@ def _coerce_enum(enum_class: type[IntEnum], value: Any) -> IntEnum:
                 f"Valid members: {members}"
             ) from None
     if isinstance(value, str):
-        by_label = {m.label: m for m in enum_class}  # type: ignore[attr-defined]
+        by_label = {m.label: m for m in enum_class}  # ty: ignore[missing-attribute]
         if value in by_label:
             return by_label[value]
         labels = ", ".join(
-            f"{m.label!r}"  # type: ignore[attr-defined]
+            f"{m.label!r}"  # ty: ignore[missing-attribute]
             for m in enum_class
         )
         raise ValueError(
@@ -211,11 +211,11 @@ def _to_string_value(
             (the AE-preference-derived map, or the factory fallback).
     """
     if isinstance(value, dict):
-        return {  # type: ignore[return-value]
+        return {  # ty: ignore[invalid-explicit-return]
             k: _to_string_value(k, v, resize_map) for k, v in value.items()
         }
     if isinstance(value, IntEnum):
-        return value.label  # type: ignore[attr-defined,no-any-return]
+        return value.label
     if key == "Resolution":
         return _RESOLUTION_STRINGS.get(cast(Tuple[int, int], tuple(value)), "Custom")
     if key == "Resize to":

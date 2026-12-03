@@ -50,8 +50,9 @@ from ..enums import (
 )
 from ..svg.fonts import resolve_postscript
 
+hb: Any
 try:
-    import uharfbuzz as hb  # type: ignore[import-untyped]
+    import uharfbuzz as hb
 except ImportError:  # pragma: no cover - exercised on Python 3.7 (no uharfbuzz wheels)
     hb = None
 

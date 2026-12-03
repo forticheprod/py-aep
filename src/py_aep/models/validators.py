@@ -60,8 +60,8 @@ def _validate_number(
             # comparisons are always False for NaN) and serialize as a corrupt
             # IEEE special into a float32 field that AE may reject.
             raise ValueError(f"must be a finite number, got {value}")
-        lo = min(instance) if callable(min) else min
-        hi = max(instance) if callable(max) else max
+        lo: float | None = min(instance) if callable(min) else min  # ty: ignore[invalid-assignment]
+        hi: float | None = max(instance) if callable(max) else max  # ty: ignore[invalid-assignment]
         if lo is None and hi is None:
             # Unbounded fields accept non-numeric values: complex property
             # values (Gradient, Shape, ...) flow through this validator

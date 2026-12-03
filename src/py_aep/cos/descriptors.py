@@ -13,6 +13,7 @@ This module mirrors the role of
 
 from __future__ import annotations
 
+import builtins
 import math
 from decimal import Decimal
 from typing import TYPE_CHECKING, Generic, TypeVar, cast, overload
@@ -118,10 +119,10 @@ class CosField(Generic[T]):
         *,
         transform: Callable[..., Any] | None = None,
         reverse: Callable[..., Any] | None = None,
-        read_only: bool = False,
+        read_only: builtins.bool = False,
         validate: Callable[..., None] | None = None,
         default: Any = None,
-        min_version: int | None = None,
+        min_version: builtins.int | None = None,
     ) -> None:
         self.dict_attr = dict_attr
         self.key = key
@@ -197,7 +198,7 @@ class CosField(Generic[T]):
         dict_attr: str,
         key: str,
         **kwargs: Any,
-    ) -> CosField[bool | None]:
+    ) -> CosField[builtins.bool | None]:
         """Create a CosField for boolean flags.
 
         Bakes in `transform=bool` and `reverse=bool` so call sites only
@@ -236,7 +237,7 @@ class CosField(Generic[T]):
         dict_attr: str,
         key: str,
         **kwargs: Any,
-    ) -> CosField[float | None]:
+    ) -> CosField[builtins.float | None]:
         """Create a CosField that coerces to float in both directions.
 
         The write-side coercion matters for byte fidelity: AE stores
@@ -257,7 +258,7 @@ class CosField(Generic[T]):
         dict_attr: str,
         key: str,
         **kwargs: Any,
-    ) -> CosField[int | None]:
+    ) -> CosField[builtins.int | None]:
         """Create a CosField for integer-stored keys.
 
         Coerces to `int` on read and rounds to the nearest integer on

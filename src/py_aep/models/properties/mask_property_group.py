@@ -164,7 +164,7 @@ class MaskPropertyGroup(PropertyGroup):
                 shape._write_geometry(shape.vertices, ins, outs)
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         parent_property: PropertyGroup,
         property_depth: int,

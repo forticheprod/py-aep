@@ -826,7 +826,7 @@ class _Measurer:
                 if saved:
                     gs = saved.pop()
             elif op == "cm" and len(operands) >= 6:
-                gs.ctm = _mat_mul(tuple(operands[-6:]), gs.ctm)  # type: ignore[arg-type]
+                gs.ctm = _mat_mul(tuple(operands[-6:]), gs.ctm)
             elif op == "w" and operands:
                 gs.line_width = float(operands[-1])
             elif op == "M" and operands:
@@ -921,7 +921,7 @@ class _Measurer:
                 gs.metrics = _font_metrics(self._doc, gs.font)
                 gs.size = float(operands[-1])
             elif op == "Tm" and len(operands) >= 6:
-                text_matrix = line_matrix = tuple(  # type: ignore[assignment]
+                text_matrix = line_matrix = tuple(  # ty: ignore[invalid-assignment]
                     float(v) for v in operands[-6:]
                 )
             elif op in ("Td", "TD") and len(operands) >= 2:
@@ -1020,7 +1020,7 @@ class _Measurer:
             matrix = doc.get(xobject, "Matrix")
             if isinstance(matrix, list) and len(matrix) == 6:
                 ctm = _mat_mul(
-                    tuple(doc.number(v) for v in matrix),  # type: ignore[arg-type]
+                    tuple(doc.number(v) for v in matrix),  # ty: ignore[invalid-argument-type]
                     ctm,
                 )
         bbox = doc.get(xobject, "BBox")

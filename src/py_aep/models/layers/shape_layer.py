@@ -34,7 +34,7 @@ class ShapeLayer(AVLayer):
     _auto_name: str = "Shape Layer"
 
     @classmethod
-    def _new(  # type: ignore[override]
+    def _new(  # ty: ignore[incompatible-method-override]
         cls,
         *,
         name: str,

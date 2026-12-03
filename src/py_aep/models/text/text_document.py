@@ -613,7 +613,7 @@ class TextDocument:
 
     # -- Computed properties -----------------------------------------------
 
-    @property  # type: ignore[no-redef]
+    @property
     def text(self) -> str:
         """The text value for the Source Text property. Read / Write."""
         override: str | None = self._override("text")
