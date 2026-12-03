@@ -5878,7 +5878,7 @@ fields:
 | `/S` `/15/0` | Characters in the segment; a line's character count is the sum over its segments. |
 | `/S` `/15/7/7` | Glyph advances, cumulative from the start of the line. |
 | `/G` `/0/0` | Run origin `[ x y ]` from the segment origin; 0, 0 when absent. |
-| `/G` `/21/0` | Glyph indices of the run. |
+| `/G` `/21/0` | Glyph indices of the run, in the font of its characters' style run (an emoji's fallback font included). A line break has a glyph, a ligature one glyph for its characters. |
 | `/G` `/21/1` | Pen x of each glyph of the run from its origin, then the pen past the last. |
 
 AE puts a whole line in one segment even across font changes, and splits
@@ -5893,9 +5893,13 @@ x. The origins and positions carry the indents, justification, tracking,
 manual and optical kerning, tsume, horizontal scale and baseline shift,
 and the even squeeze of the trailing spaces that would pass a box's right
 edge. AE does not report a positive first `/21/1` value, 0.0357 for a T
-and 1.62 for a j at 36 px, but reports the negative one tsume gives. A box
-drops the one space a wrapped line broke on, and each end of a reported
-line sits on the baseline of its own glyph (AE 2026, 467 probe layers).
+and 1.62 for a j at 36 px, nor draws the glyph there, but reports the
+negative one tsume gives. A box drops the one space a wrapped line broke
+on, and each end of a reported line sits on the baseline of its own glyph
+(AE 2026, 467 probe layers). Glyph outlines at these pens give the box AE
+reports as `sourceRectAtTime` to 3e-5 px (AE 2026, 170 probe layers). The
+exception is a box set to the every-line composer: AE saves the
+single-line composer's breaks for it but draws its own.
 A file keeps the layout of the AE that saved it. AE 2024 centred a tracked
 line half a tracking step right of where AE 2026 places it, and the AE
 2018 to 2023 samples store neither advances nor glyph runs. A box's first baseline `/10`
