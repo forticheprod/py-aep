@@ -34,10 +34,16 @@ CAMERA_POINTS = [[0.0, 0.0], [100.0, 50.0], [200.0, 100.0]]
 
 
 def _skip_unless_fonts_match(layer) -> None:  # type: ignore[no-untyped-def]
-    """Skip where the text cannot be measured as the fixture was: without
+    """Skip where the text cannot be composed as the fixture was: without
     uharfbuzz (Python 3.7), or with a font missing or at another version
     than the one AE embedded."""
     pytest.importorskip("uharfbuzz")
+    _skip_unless_fonts_installed(layer)
+
+
+def _skip_unless_fonts_installed(layer) -> None:  # type: ignore[no-untyped-def]
+    """Skip where a font is missing or at another version than the one AE
+    embedded."""
     document = layer.text["ADBE Text Document"].value
     for font in document._fonts:
         if font_version_string(font.post_script_name) != font.version:
@@ -429,7 +435,7 @@ class TestTextSourceRectFromSavedLayout:
     @pytest.mark.parametrize("extents", [False, True])
     def test_matches_ae(self, comp, name: str, extents: bool) -> None:
         layer = _layer(comp, name)
-        _skip_unless_fonts_match(layer)
+        _skip_unless_fonts_installed(layer)
         want = _LAYOUT_TRUTH[name]["ext" if extents else "noext"]
         got = layer.source_rect_at_time(0.0, extents)
         for side in ("top", "left", "width", "height"):
