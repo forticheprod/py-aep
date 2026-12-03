@@ -118,8 +118,8 @@ An effect parameter's name, or a popup's items separated by `|`, in
 
 #### `fnam`
 
-The match name of an effect instance, in [`LIST:sspc`](#listsspc).
-**py_aep:** `ContainerChunk`
+The display name of an effect instance, in [`LIST:sspc`](#listsspc), in the
+language of the AE that saved the project. **py_aep:** `ContainerChunk`
 
 #### `vfdn`
 
@@ -4910,6 +4910,12 @@ and `ADBE Group End`.
 - Parameter match names are those of the [`LIST:parT`](#listpart):
   `<effect match name>-NNNN` (`ADBE Gaussian Blur 2-0001`) or a name of its
   own (`ADBE Force CPU GPU`).
+- A parameter's [`tdsn`](#tdsn) holds its name, and `ADBE Effect Built In
+  Params` holds "Compositing Options", in the language of the AE that saved
+  the project, as do the [`fnam`](#fnam) and the [`pdnm`](#pdnm) names. AE
+  2026 in English names a built-in effect, its parameters and Compositing
+  Options in English on a project a French AE saved ("Exposure" for a stored
+  "Exposition"), so it reads none of these names for them.
 - A parameter's body is a [`LIST:tdbs`](#listtdbs); a group-start parameter
   has a [`LIST:tdgp`](#listtdgp); an arbitrary-data parameter has its
   `LIST:tdbs` followed by a [`LIST:aRbs`](#listarbs).
