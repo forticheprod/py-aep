@@ -170,7 +170,7 @@ def live_dims(prop: Property, value: object) -> int:
 
 
 def finish_result(
-    prop: Property, pre_value: object, result: object, engine: str
+    prop: Property, pre_value: object, result: object, legacy: bool
 ) -> object:
     """Turn an expression result into what AE reports for the property:
     coerce, clamp to the property range, round-trip through AE's stored
@@ -189,7 +189,7 @@ def finish_result(
         and len(result) > max(len(pre), 3)
     ):
         raise ExprError("array result longer than the property")
-    coerced = nice_reverse(prop, ops.coerce_result(result, dims, engine))
+    coerced = nice_reverse(prop, ops.coerce_result(result, dims, legacy))
     if isinstance(pre, list):
         out = list(pre)
         vals = coerced if isinstance(coerced, list) else [coerced]
@@ -334,29 +334,34 @@ def evaluate_property(
     prop: Property,
     time: float,
     ae_engine: str,
-    depth: int = 0,
     expr: str | None = None,
-    active: tuple = (),
 ) -> object:
     """Evaluate `prop`'s expression (or `expr`) at comp `time` with
-    `engine` and return what AE reports for the property. `active` holds
-    the properties whose expressions are already running."""
+    `engine` and return what AE reports for the property. `ae_engine` is the
+    project's expression engine, "extendscript" or "javascript-1.0"."""
+    return _evaluate(engine, prop, time, ae_engine == "extendscript", expr, ())
+
+
+def _evaluate(
+    engine: NodeEngine,
+    prop: Property,
+    time: float,
+    legacy: bool,
+    expr: str | None,
+    active: tuple,
+) -> object:
+    """`evaluate_property` inside the evaluations of `active`, the
+    properties whose expressions are already running."""
     text = prop.expression if expr is None else expr
-    active = active + (prop,)
-
-    def nested(p: Property, t: float, d: int) -> object:
-        return evaluate_property(engine, p, t, ae_engine, d, None, active)
-
-    ctx = EvalContext(prop, time, ae_engine, nested, depth)
-    ctx.active = active
+    ctx = EvalContext(prop, time, engine, legacy, active + (prop,))
     if not text.strip():
         return ctx.pre_value(prop, ctx.time)
     raw = engine.evaluate(text, ctx)
     if prop.match_name == "ADBE Text Document":
         if isinstance(raw, HStyle):
             return raw.text_of(cast("str", ctx.pre_value(prop, ctx.time)))
-        return text_result(raw, ctx.legacy)
-    return finish_result(prop, prop.value_at_time(ctx.time), raw, ae_engine)
+        return text_result(raw, legacy)
+    return finish_result(prop, prop.value_at_time(ctx.time), raw, legacy)
 
 
 def text_result(raw: object, legacy: bool) -> str:
@@ -401,19 +406,19 @@ class EvalContext:
         self,
         prop: Property,
         time: float,
-        engine: str,
-        evaluate: Callable[[Property, float, int], object],
-        depth: int = 0,
+        engine: NodeEngine,
+        legacy: bool,
+        active: tuple,
     ) -> None:
         self.prop = prop
         self.layer = prop._containing_layer
         self.comp = self.layer.containing_comp
         self.tb = int(self.comp._cdta.internal_timebase)
+        # The JavaScript engine, which a property read evaluates again with.
         self.engine = engine
-        self.legacy = engine == "extendscript"
-        self.evaluate = evaluate
-        self.depth = depth
-        self.active: tuple = (prop,)
+        self.legacy = legacy
+        # The properties whose expressions are running, this one last.
+        self.active = active
         # The evaluation time is the layer time AE lands on, seen from the
         # comp, snapped at the layer's own timebase, twice (AE 2026, a
         # 200 % and a -100 % layer).
@@ -450,9 +455,9 @@ class EvalContext:
         # each other).
         running = any(prop is p for p in self.active)
         if allow_expression and prop.expression_enabled and not running:
-            if self.depth > 8:
+            if len(self.active) > 9:
                 raise ExprError("expression reference cycle")
-            value = self.evaluate(prop, t, self.depth + 1)
+            value = _evaluate(self.engine, prop, t, self.legacy, None, self.active)
             if isinstance(value, dict) and value.get("shape"):
                 # A path expression's result, back to a path value.
                 return HShape(
@@ -614,13 +619,13 @@ class EvalContext:
             "easeOut": fn(lambda *a: self._interp("easeOut", core.ease_out_curve, *a)),
             "degreesToRadians": fn(
                 lambda d: (
-                    ops.arg_num(d, self.engine, 1, "degreesToRadians")
+                    ops.arg_num(d, self.legacy, 1, "degreesToRadians")
                     * (math.pi / 180.0)
                 )
             ),
             "radiansToDegrees": fn(
                 lambda r: (
-                    ops.arg_num(r, self.engine, 1, "radiansToDegrees")
+                    ops.arg_num(r, self.legacy, 1, "radiansToDegrees")
                     * (180.0 / math.pi)
                 )
             ),
@@ -659,7 +664,7 @@ class EvalContext:
         raise _bad_argument(self, f"couldn’t find footage named ‘{key}’")
 
     def _val(self, v: object) -> float | list[float]:
-        return ops.arg_value(v, self.engine)
+        return ops.arg_value(v, self.legacy)
 
     def _length(self, a: object, b: object = ABSENT) -> float:
         return ops.v_length(self._val(a), None if b is ABSENT else self._val(b))
@@ -682,12 +687,12 @@ class EvalContext:
     ) -> object:
         """The times are scalars, the two values scalars or vectors."""
         if len(args) == 3:
-            t = ops.arg_num(args[0], self.engine, 1, name)
+            t = ops.arg_num(args[0], self.legacy, 1, name)
             tmin, tmax, v1, v2 = 0.0, 1.0, args[1], args[2]
         elif len(args) == 5:
-            t = ops.arg_num(args[0], self.engine, 1, name)
-            tmin = ops.arg_num(args[1], self.engine, 2, name)
-            tmax = ops.arg_num(args[2], self.engine, 3, name)
+            t = ops.arg_num(args[0], self.legacy, 1, name)
+            tmin = ops.arg_num(args[1], self.legacy, 2, name)
+            tmax = ops.arg_num(args[2], self.legacy, 3, name)
             v1, v2 = args[3], args[4]
         else:
             raise ExprError("linear/ease take 3 or 5 arguments")
@@ -714,7 +719,7 @@ class EvalContext:
         if t is ABSENT:
             tt = self.time + self.comp.display_start_time
         else:
-            tt = ops.arg_num(t, self.engine, 1, fn)
+            tt = ops.arg_num(t, self.legacy, 1, fn)
         return ae_time.round_double(tt * self.tb)
 
     def _fps(self, fps: object, fn: str) -> float:
@@ -724,7 +729,7 @@ class EvalContext:
             cdta = self.comp._cdta
             units = cdta.time_scale_integer * 256 + cdta.time_scale_fractional
             return 1.0 / (units / cdta.internal_timebase)
-        f = ops.arg_num(fps, self.engine, 2, fn.replace("()", ""))
+        f = ops.arg_num(fps, self.legacy, 2, fn.replace("()", ""))
         if not 0.0 < f < 1000.0:
             raise ExprError(
                 f"fps argument to {fn} must be between 0 and 1000 exclusive"
@@ -732,7 +737,7 @@ class EvalContext:
         return f
 
     def _flag(self, v: object, position: int, fn: str) -> bool:
-        return v is not ABSENT and ops.arg_flag(v, self.engine, position, fn)
+        return v is not ABSENT and ops.arg_flag(v, self.legacy, position, fn)
 
     def _time_to_frames(
         self, t: object = ABSENT, fps: object = ABSENT, is_duration: object = ABSENT
@@ -751,7 +756,7 @@ class EvalContext:
         ticks = self._ticks(t, "timeToTimecode")
         b = 30
         if base is not ABSENT:
-            b = int(ops.arg_num(base, self.engine, 2, "timeToTimecode"))
+            b = int(ops.arg_num(base, self.legacy, 2, "timeToTimecode"))
         if not 1 <= b <= 999:
             raise ExprError(
                 "timecodeBase argument to timeToTimecode() must be between 1 and "
@@ -780,7 +785,7 @@ class EvalContext:
         p = 16
         if per_foot is not ABSENT:
             p = ae_time.int32(
-                ops.arg_num(per_foot, self.engine, 3, "timeToFeetAndFrames")
+                ops.arg_num(per_foot, self.legacy, 3, "timeToFeetAndFrames")
             )
         dur = self._flag(is_duration, 4, "timeToFeetAndFrames")
         fx = ae_time.fixed(f)
@@ -821,13 +826,13 @@ class EvalContext:
     def _frames_to_time(self, frames: object = ABSENT, fps: object = ABSENT) -> float:
         if frames is ABSENT:
             raise ExprError("framesToTime() needs between 1 and 2 arguments")
-        n = ops.arg_num(frames, self.engine, 1, "framesToTime")
+        n = ops.arg_num(frames, self.legacy, 1, "framesToTime")
         return n / self._fps(fps, "framesToTime()")
 
     def _seed_random(self, seed: object = ABSENT, timeless: object = ABSENT) -> object:
         if seed is ABSENT:
             raise ExprError("seedRandom() needs between 1 and 2 arguments")
-        s = ops.arg_num(seed, self.engine, 1, "seedRandom")
+        s = ops.arg_num(seed, self.legacy, 1, "seedRandom")
         timeless_flag = self._flag(timeless, 2, "seedRandom")
         self.random_seed = s
         self.rng = core.ExprRandom.seeded(
@@ -871,7 +876,7 @@ class EvalContext:
 
     def _posterize_time(self, fps: object) -> object:
         # A negative rate counts as its magnitude.
-        f = abs(ops.arg_num(fps, self.engine, 1, "posterizeTime"))
+        f = abs(ops.arg_num(fps, self.legacy, 1, "posterizeTime"))
         # a rate of 0 sets the time to 0
         if f == 0.0:
             self.time = 0.0
@@ -1140,7 +1145,7 @@ def _property_group(ctx: EvalContext, node: PropertyBase, n: object) -> object:
         if isinstance(p, Layer):
             break
         p = p.parent_property
-    k = 1 if n is ABSENT else int(ops.arg_num(n, ctx.engine, 1, "marker"))
+    k = 1 if n is ABSENT else int(ops.arg_num(n, ctx.legacy, 1, "marker"))
     if not 1 <= k <= len(chain):
         raise _bad_method_args(
             ctx,
@@ -1457,7 +1462,7 @@ class HLayer(HostObject):
         """A time argument, the current time when absent."""
         if t is ABSENT:
             return self.ctx.time
-        return ops.arg_num(t, self.ctx.engine, position, fn)
+        return ops.arg_num(t, self.ctx.legacy, position, fn)
 
     def _source_rect(self, t: object = ABSENT, extents: object = ABSENT) -> object:
         """A camera or a light has an empty rect. With `extents`, paragraph
@@ -1465,7 +1470,7 @@ class HLayer(HostObject):
         L = self.layer
         tt = self._t(t, 1, "sourceRectAtTime")
         ext = extents is not ABSENT and ops.arg_flag(
-            extents, self.ctx.engine, 2, "sourceRectAtTime"
+            extents, self.ctx.legacy, 2, "sourceRectAtTime"
         )
         if L._ldta.layer_type in _RIG_TYPES:
             return HDict({"top": 0.0, "left": 0.0, "width": 0.0, "height": 0.0})
@@ -1553,7 +1558,7 @@ class HLayer(HostObject):
     def _space_num(self, v: object, position: int, fn: str) -> float:
         """The scalar check, the message naming `fn` without parentheses."""
         try:
-            return ops.arg_num(v, self.ctx.engine, position, fn)
+            return ops.arg_num(v, self.ctx.legacy, position, fn)
         except ExprError as e:
             raise ExprError(str(e).replace(f"{fn}()", fn)) from None
 
@@ -1905,14 +1910,14 @@ class HStyle(HostObject):
         return MISSING
 
     def _set(self, name: str, args: tuple) -> HStyle:
-        e = self.ctx.engine
+        legacy = self.ctx.legacy
         if name in _STYLE_ONE_ARG and len(args) != 1:
             raise ExprError(f"{name}() needs exactly 1 argument")
         value = args[0] if args else MISSING
         if name in ("setFillColor", "setStrokeColor"):
-            ops.arg_vec(value, e)
+            ops.arg_vec(value, legacy)
         elif name in _STYLE_NUMBER_SETTERS or name == "setKerning":
-            ops.arg_num(value, e, 1, name)
+            ops.arg_num(value, legacy, 1, name)
         elif name not in ("setFont", "setText", "replaceText"):
             names = _STYLE_ENUMS[name[3].lower() + name[4:]][1]
             if ops._unwrap(value) not in names.values():
@@ -1922,7 +1927,7 @@ class HStyle(HostObject):
         # The start and the character count, setKerning's character index.
         span = []
         for i in range(1, min(len(args), 3)):
-            span.append(int(ops.arg_num(args[i], e, i + 1, name)))
+            span.append(int(ops.arg_num(args[i], legacy, i + 1, name)))
         if name not in ("setText", "replaceText"):
             return self
         value = ops._unwrap(value)
@@ -2040,7 +2045,7 @@ def _path_rows(ctx: EvalContext, v: object, word: str) -> list:
             c = ops._unwrap(c)
             if isinstance(c, list) and len(c) > 1:
                 raise ExprError(_ARRAY_PIECE)
-            row.append(ops.arg_num(c, ctx.engine, i + 1, "createPath"))
+            row.append(ops.arg_num(c, ctx.legacy, i + 1, "createPath"))
         rows.append(row)
     return rows
 
@@ -2058,7 +2063,7 @@ def _create_path(ctx: EvalContext, *args: object) -> HShape:
     pts = _path_rows(ctx, args[0], "first")
     vin = _path_rows(ctx, args[1], "second") if len(args) > 1 else []
     vout = _path_rows(ctx, args[2], "third") if len(args) > 2 else []
-    closed = len(args) < 4 or ops.arg_flag(args[3], ctx.engine, 4, "createPath")
+    closed = len(args) < 4 or ops.arg_flag(args[3], ctx.legacy, 4, "createPath")
     if not pts or (vin and len(vin) != len(pts)) or (vout and len(vout) != len(pts)):
         raise _bad_method_args(
             ctx,
@@ -2594,7 +2599,7 @@ class HProp(HostObject):
     def _style_at(self, i: object = ABSENT, t: object = ABSENT) -> HStyle:
         """The style of character `i` at time `t`, the index truncated to
         int32 and held to the text (AE 2026)."""
-        index = ae_time.int32(ops.arg_num(i, self.ctx.engine, 1, "getStyleAt"))
+        index = ae_time.int32(ops.arg_num(i, self.ctx.legacy, 1, "getStyleAt"))
         tt = self.ctx.time if t is ABSENT else self._time_arg(t, 2, "getStyleAt")
         doc = cast("TextDocument", self.prop.value_at_time(tt))
         index = max(0, min(index, len(doc.text) - 1))
@@ -2633,8 +2638,8 @@ class HProp(HostObject):
         """A point, unit tangent or normal at `pct` of the path length,
         half way and the current time by default. The normal is the
         tangent turned by +90 degrees (AE 2026)."""
-        e = self.ctx.engine
-        p = 0.5 if pct is ABSENT else ops.arg_num(pct, e, 1, fn)
+        legacy = self.ctx.legacy
+        p = 0.5 if pct is ABSENT else ops.arg_num(pct, legacy, 1, fn)
         at = self.ctx.time if t is ABSENT else self._time_arg(t, 2, fn)
         # A stored path is walked in its float32 points, not the 16.16
         # values `value` reports (AE 2026).
@@ -2665,7 +2670,7 @@ class HProp(HostObject):
 
     def _time_arg(self, t: object, position: int, fn: str) -> float:
         """A checked time argument, held to the range AE reads."""
-        return _held_time(ops.arg_num(t, self.ctx.engine, position, fn))
+        return _held_time(ops.arg_num(t, self.ctx.legacy, position, fn))
 
     def _key(self, i: object = ABSENT) -> object:
         kfs = self.prop.keyframes
@@ -2675,7 +2680,7 @@ class HProp(HostObject):
                 if cast("MarkerValue", kf.value).comment == i:
                     return HKey(self.ctx, self.prop, n + 1)
             raise _bad_method_args(self.ctx, f"No marker named '{i}'")
-        idx = ae_time.int32(ops.arg_num(i, self.ctx.engine, 1, "key"))
+        idx = ae_time.int32(ops.arg_num(i, self.ctx.legacy, 1, "key"))
         if not 1 <= idx <= len(kfs):
             raise _bad_method_args(
                 self.ctx, f"This property has no keyframe number {idx}"
@@ -2719,11 +2724,11 @@ class HProp(HostObject):
     ) -> tuple[float, float, float, float]:
         """wiggle and temporalWiggle check every argument, defaults kept for
         the absent ones only."""
-        e = self.ctx.engine
-        f = ops.arg_num(freq, e, 1, fn)
-        a = ops.arg_num(amp, e, 2, fn)
-        octs = 1.0 if octaves is ABSENT else ops.arg_num(octaves, e, 3, fn)
-        mult = 0.5 if amp_mult is ABSENT else ops.arg_num(amp_mult, e, 4, fn)
+        legacy = self.ctx.legacy
+        f = ops.arg_num(freq, legacy, 1, fn)
+        a = ops.arg_num(amp, legacy, 2, fn)
+        octs = 1.0 if octaves is ABSENT else ops.arg_num(octaves, legacy, 3, fn)
+        mult = 0.5 if amp_mult is ABSENT else ops.arg_num(amp_mult, legacy, 4, fn)
         return f, a, octs, mult
 
     def _wiggle(
@@ -2787,13 +2792,13 @@ class HProp(HostObject):
         """Average of `samples` values spread evenly over `width` seconds
         around `t`, each snapped to a tick (measured on AE 2026)."""
         ctx = self.ctx
-        e = ctx.engine
-        w = 0.2 if width is ABSENT else ops.arg_num(width, e, 1, "smooth")
+        legacy = ctx.legacy
+        w = 0.2 if width is ABSENT else ops.arg_num(width, legacy, 1, "smooth")
         if not 0.0 < w < 1000.0:
             raise _bad_method_args(
                 ctx, "width argument to smooth must be between 0 and 1000 exclusive"
             )
-        n = 5 if samples is ABSENT else int(ops.arg_num(samples, e, 2, "smooth"))
+        n = 5 if samples is ABSENT else int(ops.arg_num(samples, legacy, 2, "smooth"))
         if not 1 <= n <= 100:
             raise _bad_method_args(
                 ctx,
@@ -2844,7 +2849,7 @@ class HProp(HostObject):
         if self.prop.match_name in _PATH_MATCH_NAMES:
             # AE 2026 refuses every loop type on a path.
             raise ExprError("loops are not supported on a path")
-        c = 0.0 if count is ABSENT else ops.arg_num(count, self.ctx.engine, 2, fn)
+        c = 0.0 if count is ABSENT else ops.arg_num(count, self.ctx.legacy, 2, fn)
         if kind == "continue" and count is not ABSENT:
             raise ExprError(
                 f'when argument 1 to {fn} is "CONTINUE", no second argument is allowed'

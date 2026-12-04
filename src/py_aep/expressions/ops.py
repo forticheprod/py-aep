@@ -86,7 +86,7 @@ def object_msg(kind: str = "") -> str:
     return f"Object of type {kind} found where a Number, Array, or Property is needed"
 
 
-def arg_num(v: object, engine: str, position: int = 1, fn: str = "") -> float:
+def arg_num(v: object, legacy: bool, position: int = 1, fn: str = "") -> float:
     """One scalar argument. A property reads as its value and one-element
     arrays stand for their element, then ToNumber. An explicit undefined
     and `[]` are errors, longer arrays too, `null` is 0 on the legacy
@@ -99,7 +99,7 @@ def arg_num(v: object, engine: str, position: int = 1, fn: str = "") -> float:
     if isinstance(v, list):
         raise ExprError(f"argument {position} to {fn}() must be scalar")
     if v is None:
-        if engine == "extendscript":
+        if legacy:
             return 0.0
         raise ExprError(UNDEFINED_MSG)
     if not (isinstance(v, (bool, str)) or is_num(v)):
@@ -110,12 +110,12 @@ def arg_num(v: object, engine: str, position: int = 1, fn: str = "") -> float:
     return x
 
 
-def arg_flag(v: object, engine: str, position: int = 1, fn: str = "") -> bool:
+def arg_flag(v: object, legacy: bool, position: int = 1, fn: str = "") -> bool:
     """A flag argument, the scalar check, then nonzero is true."""
-    return arg_num(v, engine, position, fn) != 0.0
+    return arg_num(v, legacy, position, fn) != 0.0
 
 
-def arg_vec(v: object, engine: str) -> list[float]:
+def arg_vec(v: object, legacy: bool) -> list[float]:
     """A scalar-or-vector argument. A scalar is a one-element vector, each
     element goes through the scalar check (`[NaN, 1]` and `[]` are
     errors, a null element is 0 on the legacy engine only)."""
@@ -123,19 +123,19 @@ def arg_vec(v: object, engine: str) -> list[float]:
     while isinstance(v, list) and len(v) == 1 and isinstance(_unwrap(v[0]), list):
         v = _unwrap(v[0])
     if not isinstance(v, list):
-        return [arg_num(v, engine)]
+        return [arg_num(v, legacy)]
     if not v:
         raise ExprError(UNDEFINED_MSG)
-    return [arg_num(x, engine) for x in v]
+    return [arg_num(x, legacy) for x in v]
 
 
-def arg_value(v: object, engine: str) -> float | list[float]:
+def arg_value(v: object, legacy: bool) -> float | list[float]:
     """A scalar-or-vector argument that keeps its shape, the checked number
     for a scalar, the checked elements for an array."""
     v = _unwrap(v)
     if isinstance(v, list):
-        return arg_vec(v, engine)
-    return arg_num(v, engine)
+        return arg_vec(v, legacy)
+    return arg_num(v, legacy)
 
 
 def _unwrap(v: object) -> object:
@@ -377,7 +377,7 @@ def hex_to_rgb(text: object) -> list[float]:
 
 
 # ------------------------------------------------- result into a property
-def _result_element(x: object, engine: str) -> float:
+def _result_element(x: object, legacy: bool) -> float:
     """One number of an expression result. A one-element array stands for
     its element (`[[0], 5]` is `[0, 5]`), a longer or empty one is an
     error, `null` is 0 on the legacy engine only (AE 2026)."""
@@ -387,31 +387,31 @@ def _result_element(x: object, engine: str) -> float:
     if isinstance(x, list):
         raise ExprError("array result element is an array")
     if x is None:
-        if engine == "extendscript":
+        if legacy:
             return 0.0
         raise ExprError("array result element is null")
     return to_num(x)
 
 
-def coerce_result(value: object, dims: int, engine: str) -> list[float] | float:
+def coerce_result(value: object, dims: int, legacy: bool) -> list[float] | float:
     """What AE stores when an expression returns `value` on a property with
     `dims` live dimensions (AE 2026: a scalar on a vector property is an
     error, a short array too, a long one is truncated, `null` is 0 only on
     the legacy engine)."""
     value = _unwrap(value)
     if value is None:
-        if engine == "extendscript" and dims == 1:
+        if legacy and dims == 1:
             return 0.0
         raise ExprError("expression result is null or undefined")
     if isinstance(value, list) and dims == 1:
         if len(value) != 1:
             raise ExprError("expression result must be of dimension 1")
-        value = _result_element(value, engine)
+        value = _result_element(value, legacy)
     if isinstance(value, list):
         # Two components on a three-component property keep its third.
         if len(value) < dims and not (dims == 3 and len(value) == 2):
             raise ExprError("array result shorter than the property")
-        out = [_result_element(x, engine) for x in value[:dims]]
+        out = [_result_element(x, legacy) for x in value[:dims]]
         if any(math.isnan(x) or math.isinf(x) for x in out):
             raise ExprError("array result is not finite")
         return out
