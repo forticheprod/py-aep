@@ -688,7 +688,7 @@ def parse_effect(
         effect_group._auto_name = display
     for child in properties:
         if child.match_name == "ADBE Effect Built In Params":
-            name = "Compositing Options"
+            name = MATCH_NAME_TO_AUTO_NAME[child.match_name]
         else:
             name = english.get(child.match_name, "")
         if name and child.name != name:
