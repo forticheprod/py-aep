@@ -9,6 +9,7 @@ null, list for an array, MISSING for undefined) or host objects.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import re
@@ -62,13 +63,12 @@ from . import time_format as ae_time
 from .ops import ExprError
 
 if TYPE_CHECKING:
-    from typing import Any, Callable
+    from typing import Any, Callable, Generator
 
     from ..binary.chunk import Chunk, ListChunk
     from ..binary.property_chunks import TdmnChunk
     from ..models.items.composition import CompItem
     from ..models.items.footage import FootageItem
-    from ..models.layers.camera_layer import CameraLayer
     from ..models.project import Project
     from ..models.properties.marker import MarkerValue
     from ..models.properties.property_base import PropertyBase
@@ -104,7 +104,26 @@ class HostObject:
 def snap_round(t: float, tb: int) -> float:
     """A script time becomes a comp tick, half a tick rounding up (AE 2026
     reports valueAtTime(0.1234) at 3033/24576 in a 24 fps comp)."""
-    return math.floor(t * tb + 0.5) / tb
+    return ae_time.snap_tick(t, tb) / tb
+
+
+def _frame_duration(comp: CompItem) -> float:
+    """One frame of the comp's ticks, exact where the 16.16 rate is not."""
+    cdta = comp._cdta
+    units = cdta.time_scale_integer * 256 + cdta.time_scale_fractional
+    return units / cdta.internal_timebase
+
+
+@contextlib.contextmanager
+def _at_layer_tick(prop: Property, tu: int, ts: float) -> Generator[None, None, None]:
+    """`prop` reads layer tick `tu` whatever the time it is asked for. Going
+    through a comp time would snap twice and can land a tick away on a
+    stretched layer."""
+    prop.__dict__["_evaluated_layer_time"] = lambda _time: tu / ts
+    try:
+        yield
+    finally:
+        del prop.__dict__["_evaluated_layer_time"]
 
 
 def _held_time(t: float) -> float:
@@ -430,7 +449,7 @@ class EvalContext:
             base = int(prop._layer_timebase)
             stretch = Fraction(prop._time_stretch)
             offset = Fraction(prop._start_time_offset).limit_denominator(1000000)
-            snapped = Fraction(math.floor(time * base + 0.5), base)
+            snapped = Fraction(ae_time.snap_tick(time, base), base)
             layer_ticks = math.floor(
                 (snapped - offset) / stretch * base + Fraction(1, 2)
             )
@@ -471,13 +490,9 @@ class EvalContext:
         return self.pre_value(prop, t)
 
     def pre_value_at_tick(self, prop: Property, tu: int, ts: float) -> object:
-        """`pre_value` at layer tick `tu`. Going through a comp time would
-        snap twice and can land a tick away on a stretched layer."""
-        prop.__dict__["_evaluated_layer_time"] = lambda _time: tu / ts
-        try:
+        """`pre_value` at layer tick `tu`."""
+        with _at_layer_tick(prop, tu, ts):
             return self.pre_value(prop, prop.keyframes[0].time)
-        finally:
-            del prop.__dict__["_evaluated_layer_time"]
 
     def _keys(self, prop: Property) -> list:
         keys = self._key_cache.get(id(prop))
@@ -489,11 +504,8 @@ class EvalContext:
         """The stream's stored value at layer tick `tu`, as a list."""
         if ae_keys.supported(prop):
             return ae_keys.value_at_tick(self._keys(prop), ts, tu)
-        prop.__dict__["_evaluated_layer_time"] = lambda _time: tu / ts
-        try:
+        with _at_layer_tick(prop, tu, ts):
             v = prop.value_at_time(prop.keyframes[0].time)
-        finally:
-            del prop.__dict__["_evaluated_layer_time"]
         return list(v) if isinstance(v, list) else [v]
 
     def pre_value(self, prop: Property, t: float) -> object:
@@ -534,7 +546,7 @@ class EvalContext:
             return self.velocity_at_tick(prop, tu, ts), None
         if prop.expression_enabled:
             ts = float(self.tb)
-            tu = int(math.floor(t * ts + 0.5))
+            tu = ae_time.snap_tick(t, ts)
 
             def evaluated(k: int) -> list:
                 v = self.prop_value_at(prop, k / ts)
@@ -726,9 +738,7 @@ class EvalContext:
         """A rate argument, `fn` as AE names it in the message. The inverse
         of the comp's frame duration when absent."""
         if fps is ABSENT:
-            cdta = self.comp._cdta
-            units = cdta.time_scale_integer * 256 + cdta.time_scale_fractional
-            return 1.0 / (units / cdta.internal_timebase)
+            return 1.0 / _frame_duration(self.comp)
         f = ops.arg_num(fps, self.legacy, 2, fn.replace("()", ""))
         if not 0.0 < f < 1000.0:
             raise ExprError(
@@ -1179,10 +1189,7 @@ class HComp(HostObject):
         if name == "duration":
             return float(c.duration)
         if name == "frameDuration":
-            # One frame of the comp's ticks, exact where the 16.16 rate is not.
-            cdta = c._cdta
-            units = cdta.time_scale_integer * 256 + cdta.time_scale_fractional
-            return units / cdta.internal_timebase
+            return _frame_duration(c)
         if name == "pixelAspect":
             return float(c.pixel_aspect)
         if name == "name":
@@ -1198,9 +1205,9 @@ class HComp(HostObject):
         if name == "bgColor":
             return [float(x) for x in c.bg_color] + [1.0]
         if name == "activeCamera":
-            for cam in c.camera_layers:
-                if cam.enabled and cam.in_point <= self.ctx.time < cam.out_point:
-                    return HLayer(self.ctx, cam)
+            cam = c._active_camera_at(self.ctx.time)
+            if cam is not None:
+                return HLayer(self.ctx, cam)
             # A comp with a 3-D layer renders through AE's default camera.
             if any(layer._ldta.three_d_layer for layer in c.layers):
                 return HDefaultCamera(c)
@@ -1516,12 +1523,6 @@ class HLayer(HostObject):
             ]
         )
 
-    def _active_camera(self, tt: float) -> CameraLayer | None:
-        for cam in self.layer.containing_comp.camera_layers:
-            if cam.enabled and cam.in_point <= tt < cam.out_point:
-                return cam
-        return None
-
     def _comp_m(self, tt: float) -> Mat4:
         world = self._world_m(tt)
         if not self._is_3d():
@@ -1529,7 +1530,7 @@ class HLayer(HostObject):
         comp = self.layer.containing_comp
         cx = comp.width / 2.0
         cy = comp.height / 2.0
-        camera = self._active_camera(tt)
+        camera = comp._active_camera_at(tt)
         if camera is None:
             zoom = default_camera_zoom(comp.width, comp.pixel_aspect)
             view = Mat4(
@@ -1594,7 +1595,7 @@ class HLayer(HostObject):
         if not self._is_3d():
             return self._convert([x, y], tt, True, "from")[:2]
         error = ExprError("Couldn’t project comp point onto layer in " + fn)
-        if self._active_camera(tt) is self.layer:
+        if self.layer.containing_comp._active_camera_at(tt) is self.layer:
             raise error
         m = self._comp_m(tt)
         # The layer point (u, v, 0) lands on (x, y): two linear equations.
@@ -2375,7 +2376,7 @@ def _short_loop(
         count = q
 
     def at_seconds(x: float) -> Any:
-        return at(int(math.floor(x * ts + 0.5)))
+        return at(ae_time.snap_tick(x, ts))
 
     value = at_seconds(sample)
     if kind != "offset":
@@ -2672,6 +2673,13 @@ class HProp(HostObject):
         """A checked time argument, held to the range AE reads."""
         return _held_time(ops.arg_num(t, self.ctx.legacy, position, fn))
 
+    def _snapped_time_arg(self, t: object, position: int, fn: str) -> float:
+        """`_time_arg` snapped to a comp tick, the evaluation time when
+        absent."""
+        if t is ABSENT:
+            return self.ctx.time
+        return snap_round(self._time_arg(t, position, fn), self.ctx.tb)
+
     def _key(self, i: object = ABSENT) -> object:
         kfs = self.prop.keyframes
         if self.prop.match_name == "ADBE Marker" and isinstance(i, str):
@@ -2741,9 +2749,7 @@ class HProp(HostObject):
     ) -> object:
         ctx = self.ctx
         f, a, octs, mult = self._noise_args("wiggle", freq, amp, octaves, amp_mult)
-        tt = ctx.time
-        if t is not ABSENT:
-            tt = snap_round(self._time_arg(t, 5, "wiggle"), ctx.tb)
+        tt = self._snapped_time_arg(t, 5, "wiggle")
         value = ctx.prop_value_at(self.prop, tt, allow_expression=False)
         vec = value if isinstance(value, list) else [value]
         dims = live_dims(self.prop, vec)
@@ -2768,9 +2774,7 @@ class HProp(HostObject):
         f, a, octs, mult = self._noise_args(
             "temporalWiggle", freq, amp, octaves, amp_mult
         )
-        tt = ctx.time
-        if t is not ABSENT:
-            tt = snap_round(self._time_arg(t, 5, "temporalWiggle"), ctx.tb)
+        tt = self._snapped_time_arg(t, 5, "temporalWiggle")
         octs = min(10.0, octs)
         x = (float(self._sid()) + 0.17312) * f
         y = (tt + 0.761234) * f
@@ -2804,9 +2808,7 @@ class HProp(HostObject):
                 ctx,
                 "numSamples argument to smooth must be between 1 and 100 inclusive",
             )
-        tt = ctx.time
-        if t is not ABSENT:
-            tt = snap_round(self._time_arg(t, 3, "smooth"), ctx.tb)
+        tt = self._snapped_time_arg(t, 3, "smooth")
         half = w * 0.5
         acc = None
         for i in range(n):
@@ -2898,7 +2900,7 @@ class HProp(HostObject):
             if self.prop is self.ctx.prop:
                 # 0.001 s of layer ticks inside the edge key, whatever the
                 # stretch (AE 2026: 25 ticks at 24576, 49 at 49152).
-                k = int(math.floor(0.001 * ts + 0.5))
+                k = ae_time.snap_tick(0.001, ts)
                 vel = self.ctx.velocity_at_tick(
                     self.prop, edge + k if loop_in else edge - k, ts
                 )
@@ -2938,7 +2940,7 @@ class HProp(HostObject):
         edge = _half_up(_comp_ticks(layer, edge_u, base))
         now = _half_up(_comp_ticks(layer, tu, base))
         if seconds > 0:
-            span = int(math.floor(seconds * base + 0.5))
+            span = ae_time.snap_tick(seconds, base)
         elif loop_in:
             span = _half_up(Fraction(layer.out_point) * base) - edge
         else:
@@ -2975,9 +2977,7 @@ class HProp(HostObject):
         tu, ts = ae_keys.tick(self.prop, t)
         if not kfs[0].time_units <= tu <= kfs[-1].time_units:
             return 0.0
-        i = 0
-        while i < len(kfs) - 2 and kfs[i + 1].time_units <= tu:
-            i += 1
+        i = ae_keys.segment_start(kfs, tu)
         k0, k1 = kfs[i], kfs[i + 1]
         out_type = k0.out_interpolation_type
         in_type = k1.in_interpolation_type
