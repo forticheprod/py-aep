@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 
     from ..models.properties.keyframe import Keyframe
     from ..models.properties.property import Property
-    from ..models.properties.property_group import PropertyGroup
 
 # A LINEAR side's handle, not 1/6 (bit-exact against AE 2026's values).
 LINEAR_HANDLE = 0.16666666667
@@ -280,11 +279,7 @@ def spatial_velocity(prop: Property, time: float) -> tuple[list[float], float]:
         curve_derivative_1d(p0[d], p1[d], p2[d], p3[d], u) / 3.0 for d in range(n)
     ]
     group = prop.parent_property
-    if (
-        group is not None
-        and cast("PropertyGroup", group.parent_property).match_name
-        == "ADBE Effect Parade"
-    ):
+    if group is not None and group.is_effect:
         # An effect point takes its direction in layer-normalised space, x
         # over the layer width, y and z over its height (AE 2026).
         layer = prop._containing_layer
