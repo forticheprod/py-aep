@@ -688,7 +688,7 @@ class AVLayer(Layer):
         eval_time = self._geometry_time(time)
         comp = self.containing_comp
         world = self._world_matrix(eval_time)
-        camera = self._active_camera_at(eval_time) if self.three_d_layer else None
+        camera = comp._active_camera_at(eval_time) if self.three_d_layer else None
         origin, direction = camera_ray(
             camera,
             [point[0], point[1]],
@@ -698,13 +698,6 @@ class AVLayer(Layer):
             eval_time,
         )
         return _finite(intersect_layer_plane(world, origin, direction))
-
-    def _active_camera_at(self, time: float) -> Layer | None:
-        """The front-most enabled camera layer active at `time`, or `None`."""
-        for camera in self.containing_comp.camera_layers:
-            if camera.enabled and camera.in_point <= time < camera.out_point:
-                return camera
-        return None
 
     def calculate_transform_from_points(
         self,

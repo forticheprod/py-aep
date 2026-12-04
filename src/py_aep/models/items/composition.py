@@ -1807,6 +1807,13 @@ class CompItem(AVItem):
                 return layer
         return None
 
+    def _active_camera_at(self, time: float) -> CameraLayer | None:
+        """The front-most enabled camera layer active at `time`, or `None`."""
+        for camera in self.camera_layers:
+            if camera.enabled and camera.in_point <= time < camera.out_point:
+                return camera
+        return None
+
     def layer(
         self,
         name: str | None = None,
