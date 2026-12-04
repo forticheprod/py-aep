@@ -24,13 +24,9 @@ def _read(path: str) -> str:
 
 
 def js_sources() -> list[str]:
-    """acorn (UMD), astring (CommonJS, wrapped) and the prelude, in order."""
-    astring = _read(os.path.join(_VENDOR, "astring.js"))
+    """acorn (UMD) and the prelude, in order."""
     return [
         _read(os.path.join(_VENDOR, "acorn.js")),
-        "(function (global) { var exports = {}; var module = {exports: exports};\n"
-        + astring
-        + "\nglobal.astring = exports; })(this);",
         _read(os.path.join(JS_DIR, "prelude.js")),
     ]
 

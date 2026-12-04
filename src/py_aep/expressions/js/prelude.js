@@ -943,8 +943,12 @@ function __genSyn(node) {
     case 'AssignmentExpression': return __gen(node.left) + ' ' + node.operator + ' (' + __gen(node.right) + ')';
     case 'ExpressionStatement': return __gen(node.expression) + ';';
     case 'BlockStatement': return '{ ' + node.body.map(__gen).join(' ') + ' }';
+    case 'BreakStatement': return 'break;';
+    case 'EmptyStatement': return ';';
+    // The thunk the legacy rewrite wraps a name in.
+    case 'FunctionExpression': return 'function () {\n  return ' + __gen(node.body.body[0].argument) + ';\n}';
   }
-  return astring.generate(node);
+  throw new Error('no printer for ' + node.type);
 }
 function __gen(node) { return node.start === undefined || node.__syn ? __genSyn(node) : __genSrc(node); }
 // `(a, b) + c`: the parentheses are outside the operand's span.
