@@ -10,6 +10,7 @@ saturation divided out as doubles. Alpha passes through untouched.
 from __future__ import annotations
 
 from ..binary.bin_utils import to_f4 as f32
+from .time_format import fixed, round_double
 
 # Single precision, bit-exact against AE 2026. 1/255 is the float nearest it.
 _INV255 = f32(1.0 / 255.0)
@@ -82,16 +83,6 @@ def _sector(m1: float, m2: float, h: float) -> float:
     return m1
 
 
-def _round_double(x: float) -> int:
-    """AE's double rounding, half away from zero."""
-    i = int(x + 0.5)
-    if x <= 0.0:
-        if float(i) == x + 0.5:
-            return int(x)
-        i = int(x - 0.5)
-    return i
-
-
 def hls_fixed_to_rgb(h16: int, l16: int, s16: int) -> tuple[int, int, int]:
     """AE's HLS (16.16 fixed) to RGB bytes."""
     light = f32(l16 * _FIXED)
@@ -109,9 +100,9 @@ def hls_fixed_to_rgb(h16: int, l16: int, s16: int) -> tuple[int, int, int]:
         g = _sector(m1, m2, hue)
         b = _sector(m1, m2, f32(hue - 120.0))
     return (
-        _round_double(f32(r * 255.0)) & 0xFF,
-        _round_double(f32(g * 255.0)) & 0xFF,
-        _round_double(f32(b * 255.0)) & 0xFF,
+        round_double(f32(r * 255.0)) & 0xFF,
+        round_double(f32(g * 255.0)) & 0xFF,
+        round_double(f32(b * 255.0)) & 0xFF,
     )
 
 
@@ -136,8 +127,8 @@ def hsl_to_rgb(hsla: list[float]) -> list[float]:
     light = _unit(hsla[2])
     a = hsla[3] if len(hsla) > 3 else 1.0
     turn = h * 360.0
-    h16 = int((-0.5 if turn < 0.0 else 0.5) + turn * 65536.0)
-    l16 = int((-0.5 if light < 0.0 else 0.5) + light * 65536.0)
-    s16 = int((-0.5 if s < 0.0 else 0.5) + s * 65536.0)
+    h16 = fixed(turn)
+    l16 = fixed(light)
+    s16 = fixed(s)
     r, g, b = hls_fixed_to_rgb(h16, l16, s16)
     return [r / 255.0, g / 255.0, b / 255.0, a]
