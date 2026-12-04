@@ -35,6 +35,7 @@ from ..resolvers.interpolation import (
     _t_on_axis,
     spatial_location,
 )
+from . import time_format as ae_time
 
 if TYPE_CHECKING:
     from typing import Callable
@@ -55,7 +56,7 @@ class Key:
     """One keyframe of a numeric stream, in stored units and layer ticks."""
 
     __slots__ = (
-        "tu",
+        "time_units",
         "value",
         "out_type",
         "in_type",
@@ -66,7 +67,7 @@ class Key:
     )
 
     def __init__(self, kf: Keyframe) -> None:
-        self.tu = kf.time_units
+        self.time_units = kf.time_units
         raw = cast("list[float] | float", kf._extract_raw_value())
         self.value = list(raw) if isinstance(raw, list) else [float(raw)]
         self.out_type = kf.out_interpolation_type
@@ -105,17 +106,17 @@ def tick(prop: Property, time: float) -> tuple[int, float]:
     """`(tick, timebase)` of comp `time` on the owning layer's time axis."""
     ts = prop.keyframes[0]._timebase
     layer_time = prop._evaluated_layer_time(time)
-    return int(math.floor(layer_time * ts + 0.5)), ts
+    return ae_time.snap_tick(layer_time, ts), ts
 
 
 def keys_of(prop: Property) -> list[Key]:
     return [Key(kf) for kf in prop.keyframes]
 
 
-def _segment(keys: list[Key], tu: int) -> int:
+def segment_start(keys: list[Key] | list[Keyframe], tu: int) -> int:
     """Index of the key starting the segment that holds tick `tu`."""
     i = 0
-    while i + 1 < len(keys) - 1 and keys[i + 1].tu <= tu:
+    while i < len(keys) - 2 and keys[i + 1].time_units <= tu:
         i += 1
     return i
 
@@ -138,21 +139,21 @@ def _curve(k0: Key, k1: Key, d: int, dt: float) -> list[tuple[float, float]]:
 
 
 def value_at_tick(keys: list[Key], ts: float, tu: int) -> list[float]:
-    if tu <= keys[0].tu or len(keys) == 1:
+    if tu <= keys[0].time_units or len(keys) == 1:
         return list(keys[0].value)
-    if tu >= keys[-1].tu:
+    if tu >= keys[-1].time_units:
         return list(keys[-1].value)
-    i = _segment(keys, tu)
+    i = segment_start(keys, tu)
     k0, k1 = keys[i], keys[i + 1]
-    if tu == k0.tu or k0.out_type == KIT.HOLD:
+    if tu == k0.time_units or k0.out_type == KIT.HOLD:
         return list(k0.value)
     if k1.in_type == KIT.HOLD:
         return list(k1.value)
     if k0.out_type == KIT.LINEAR and k1.in_type == KIT.LINEAR:
-        ratio = float(tu - k0.tu) / float(k1.tu - k0.tu)
+        ratio = float(tu - k0.time_units) / float(k1.time_units - k0.time_units)
         return [(b - a) * ratio + a for a, b in zip(k0.value, k1.value)]
-    dt = float(k1.tu - k0.tu) / ts
-    x = float(tu - k0.tu) / ts
+    dt = float(k1.time_units - k0.time_units) / ts
+    x = float(tu - k0.time_units) / ts
     out = []
     for d in range(len(k0.value)):
         curve = _curve(k0, k1, d, dt)
@@ -186,26 +187,26 @@ def _deriv_from_x(curve: list[tuple[float, float]], x: float) -> float:
 def velocity_at_tick(keys: list[Key], ts: float, tu: int) -> list[float]:
     """Analytic velocity of a non-spatial stream at tick `tu`."""
     n = len(keys[0].value)
-    if tu < keys[0].tu or tu > keys[-1].tu or len(keys) == 1:
+    if tu < keys[0].time_units or tu > keys[-1].time_units or len(keys) == 1:
         return [0.0] * n
-    i = min(_segment(keys, tu), len(keys) - 2)
+    i = min(segment_start(keys, tu), len(keys) - 2)
     k0, k1 = keys[i], keys[i + 1]
     if KIT.HOLD in (k0.out_type, k1.in_type):
         return [0.0] * n
-    dt = float(k1.tu - k0.tu) / ts
+    dt = float(k1.time_units - k0.time_units) / ts
     if k0.out_type == KIT.LINEAR and k1.in_type == KIT.LINEAR:
         return [(b - a) / dt for a, b in zip(k0.value, k1.value)]
     # At a key AE reports the key's own speed, the stored one on a BEZIER
     # side, the segment slope on a LINEAR side.
-    if tu == k0.tu:
+    if tu == k0.time_units:
         if k0.out_type == KIT.BEZIER:
             return list(k0.out_speed)
         return [(b - a) / dt for a, b in zip(k0.value, k1.value)]
-    if tu == k1.tu:
+    if tu == k1.time_units:
         if k1.in_type == KIT.BEZIER:
             return list(k1.in_speed)
         return [(b - a) / dt for a, b in zip(k0.value, k1.value)]
-    x = float(tu - k0.tu) / ts
+    x = float(tu - k0.time_units) / ts
     return [_deriv_from_x(_curve(k0, k1, d, dt), x) for d in range(n)]
 
 
@@ -233,9 +234,7 @@ def spatial_velocity(prop: Property, time: float) -> tuple[list[float], float]:
     zero = [0.0] * n
     if len(kfs) < 2 or tu < kfs[0].time_units or tu > kfs[-1].time_units:
         return zero, 0.0
-    left = 0
-    while left < len(kfs) - 2 and kfs[left + 1].time_units <= tu:
-        left += 1
+    left = segment_start(kfs, tu)
     k0, k1 = kfs[left], kfs[left + 1]
     if KIT.HOLD in (k0.out_interpolation_type, k1.in_interpolation_type):
         return zero, 0.0

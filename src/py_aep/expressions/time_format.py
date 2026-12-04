@@ -14,6 +14,7 @@ NTSC rate. A frame count reads a non NTSC rate to 1/1000 fps.
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 
 from ..binary.bin_utils import to_f4
@@ -50,6 +51,11 @@ def fixed(fps: float) -> int:
 def int32(x: float) -> int:
     """A double truncated toward zero to int32, INT_MIN when out of range."""
     return int(x) if -2147483649.0 < x < 2147483648.0 else INT_MIN
+
+
+def snap_tick(t: float, tb: float) -> int:
+    """`t` seconds as a tick of `tb`, half a tick rounding up."""
+    return math.floor(t * tb + 0.5)
 
 
 def round_double(x: float) -> int:
