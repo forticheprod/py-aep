@@ -149,13 +149,9 @@ def stream_components(prop: Property) -> list:
     comps: list = []
     for i, node in enumerate(chain):
         parent = chain[i - 1] if i else None
-        grand = chain[i - 2] if i >= 2 else None
-        if parent is not None and parent.match_name in (
-            "ADBE Effect Parade",
-            "ADBE Mask Parade",
-        ):
+        if node.is_effect or node.is_mask:
             comps.append(node.property_index)
-        elif grand is not None and grand.match_name == "ADBE Effect Parade":
+        elif parent is not None and parent.is_effect:
             comps.append(cast("int", node.property_index) + 1)
         else:
             comps.append(node.match_name)
@@ -265,7 +261,7 @@ def param_def(prop: Property) -> Chunk | None:
     parade = effect.parent_property if effect is not None else None
     if (
         parade is not None
-        and parade.match_name == "ADBE Effect Parade"
+        and cast("PropertyGroup", effect).is_effect
         and parade._tdgp is not None
     ):
         sspc = cast("PropertyGroup", effect)._backing_list_chunk(parade._tdgp)
@@ -2189,10 +2185,9 @@ class HGroup(HostObject):
     @property
     def legacy_class(self) -> str:
         g = self.group
-        if g.match_name == "ADBE Mask Atom":
+        if g.is_mask:
             return "Mask"
-        parent = g.parent_property
-        if parent is not None and parent.match_name == "ADBE Effect Parade":
+        if g.is_effect:
             return "Effect"
         return "Group"
 
@@ -2203,9 +2198,7 @@ class HGroup(HostObject):
         if name == "numProperties":
             # An effect also counts the unnamed parameter 0 it hides from
             # scripts (AE 2026, Point Control reports 3).
-            parent = g.parent_property
-            hidden = parent is not None and parent.match_name == "ADBE Effect Parade"
-            return float(len(g.properties) + (1 if hidden else 0))
+            return float(len(g.properties) + (1 if g.is_effect else 0))
         if name == "propertyIndex":
             # A layer-level group knows its index when reached from the
             # layer, not from a child (AE 2026).
@@ -2219,14 +2212,9 @@ class HGroup(HostObject):
             return HostFn(lambda n=ABSENT: _property_group(self.ctx, g, n))
         if name == "active":
             return bool(g.active)
-        if name == "invert" and g.match_name == "ADBE Mask Atom":
+        if name == "invert" and g.is_mask:
             return bool(g.inverted)
-        parent = g.parent_property
-        if (
-            name == "param"
-            and parent is not None
-            and parent.match_name == "ADBE Effect Parade"
-        ):
+        if name == "param" and g.is_effect:
             return HostFn(self._param)
         if name in _TRANSFORM_ALIASES:
             try:
