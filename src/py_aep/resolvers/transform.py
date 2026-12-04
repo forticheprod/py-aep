@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from typing import Any
 
     from ..models.items.composition import CompItem
-    from ..models.layers.av_layer import AVLayer
     from ..models.layers.layer import Layer
     from ..models.layers.light_layer import LightLayer
     from ..models.properties.property import Property
@@ -597,7 +596,7 @@ def _camera_position(layer: Layer, time: float) -> list[float]:
     """World position of the camera active at `time` in `layer`'s comp:
     the front-most enabled camera layer, else the comp's default camera."""
     comp = layer.containing_comp
-    camera = cast("AVLayer", layer)._active_camera_at(time)
+    camera = comp._active_camera_at(time)
     if camera is not None:
         world = build_world_matrix(camera, time, as_parent=True)
         return world.transform_point([0.0, 0.0, 0.0])
