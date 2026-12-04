@@ -1,0 +1,56 @@
+{
+  "globals": [
+    "AggregateError", "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array",
+    "BigUint64Array", "Boolean", "DataView", "Date", "Error", "EvalError",
+    "FinalizationRegistry", "Float32Array", "Float64Array", "Function", "Infinity",
+    "Int16Array", "Int32Array", "Int8Array", "Intl", "Iterator", "JSON", "Map", "Math",
+    "NaN", "Number", "Object", "Promise", "Proxy", "RangeError", "ReferenceError",
+    "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String", "Symbol", "SyntaxError",
+    "TypeError", "URIError", "Uint16Array", "Uint32Array", "Uint8Array",
+    "Uint8ClampedArray", "WeakMap", "WeakRef", "WeakSet", "WebAssembly", "console",
+    "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape",
+    "eval", "globalThis", "isFinite", "isNaN", "parseFloat", "parseInt", "undefined",
+    "unescape"
+  ],
+  "profiles": {
+    "js25": {
+      "ecma": 2024,
+      "drop": [],
+      "hide": [
+        "Promise.withResolvers", "Promise.try", "Array.fromAsync",
+        "Set.prototype.union", "Set.prototype.intersection", "Set.prototype.difference",
+        "Set.prototype.symmetricDifference", "Set.prototype.isSubsetOf",
+        "Set.prototype.isSupersetOf", "Set.prototype.isDisjointFrom", "RegExp.escape",
+        "Math.sumPrecise", "Math.f16round", "Error.isError", "Uint8Array.fromBase64",
+        "Uint8Array.fromHex", "Uint8Array.prototype.toBase64", "Uint8Array.prototype.toHex",
+        "Uint8Array.prototype.setFromBase64", "Uint8Array.prototype.setFromHex",
+        "Atomics.pause", "Iterator.concat", "Intl.DurationFormat", "Symbol.dispose",
+        "Symbol.asyncDispose"
+      ]
+    },
+    "js22": {
+      "ecma": 2022,
+      "drop": ["Iterator"],
+      "hide": [
+        "Promise.withResolvers", "Promise.try", "Array.fromAsync",
+        "Set.prototype.union", "Set.prototype.intersection", "Set.prototype.difference",
+        "Set.prototype.symmetricDifference", "Set.prototype.isSubsetOf",
+        "Set.prototype.isSupersetOf", "Set.prototype.isDisjointFrom", "RegExp.escape",
+        "Math.sumPrecise", "Math.f16round", "Error.isError", "Uint8Array.fromBase64",
+        "Uint8Array.fromHex", "Uint8Array.prototype.toBase64", "Uint8Array.prototype.toHex",
+        "Uint8Array.prototype.setFromBase64", "Uint8Array.prototype.setFromHex",
+        "Atomics.pause", "Iterator.concat", "Intl.DurationFormat", "Symbol.dispose",
+        "Symbol.asyncDispose",
+        "Array.prototype.findLast", "Array.prototype.findLastIndex",
+        "%TypedArray%.prototype.findLast", "%TypedArray%.prototype.findLastIndex",
+        "Array.prototype.toSorted", "Array.prototype.toReversed", "Array.prototype.toSpliced",
+        "Array.prototype.with", "%TypedArray%.prototype.toSorted",
+        "%TypedArray%.prototype.toReversed", "%TypedArray%.prototype.with",
+        "Object.groupBy", "Map.groupBy", "String.prototype.isWellFormed",
+        "String.prototype.toWellFormed", "JSON.rawJSON", "JSON.isRawJSON",
+        "ArrayBuffer.prototype.transfer", "ArrayBuffer.prototype.transferToFixedLength",
+        "ArrayBuffer.prototype.resize", "Intl.supportedValuesOf"
+      ]
+    }
+  }
+}
