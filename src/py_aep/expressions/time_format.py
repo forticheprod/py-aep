@@ -43,9 +43,9 @@ _NTSC_COUNT = (
 )
 
 
-def fixed(fps: float) -> int:
-    """A frame rate as 16.16 fixed point, rounded half away from zero."""
-    return int((-0.5 if fps < 0.0 else 0.5) + fps * 65536.0)
+def fixed(x: float) -> int:
+    """A double as 16.16 fixed point, rounded half away from zero."""
+    return int((-0.5 if x < 0.0 else 0.5) + x * 65536.0)
 
 
 def int32(x: float) -> int:
@@ -68,7 +68,8 @@ def round_double(x: float) -> int:
     return i
 
 
-def _s32(x: int) -> int:
+def wrap32(x: int) -> int:
+    """An integer wrapped to int32."""
     x &= _MASK
     return x - 0x100000000 if x & 0x80000000 else x
 
@@ -165,9 +166,9 @@ def frame_count(ticks: int, scale: int, is_duration: bool, fx: int) -> int:
     num, den = _frame_duration(fx)
     negative = ticks < 0
     frames = _count(
-        _s32(-ticks) if negative else ticks, scale, num, den, is_duration or negative
+        wrap32(-ticks) if negative else ticks, scale, num, den, is_duration or negative
     )
-    return _s32(-frames) if negative else frames
+    return wrap32(-frames) if negative else frames
 
 
 def timecode(
@@ -187,13 +188,13 @@ def timecode(
             dropping = drop and base in (30, 60)
     negative = ticks < 0
     n = _count(
-        _s32(-ticks) if negative else ticks, scale, num, den, is_duration or negative
+        wrap32(-ticks) if negative else ticks, scale, num, den, is_duration or negative
     )
     if not is_duration:
-        n = _s32(-n) if negative else n
+        n = wrap32(-n) if negative else n
         negative = n < 0
         if negative:
-            n = _s32(-n)
+            n = wrap32(-n)
     if dropping:
         k = 2 if base == 60 else 1
         tens, rest = _cdivmod(n, 17982 * k)
@@ -203,7 +204,7 @@ def timecode(
         else:
             skipped += 2 * k
             rest -= 1800 * k
-        n = _s32(n + skipped + _cdivmod(rest, 1798 * k)[0] * 2 * k)
+        n = wrap32(n + skipped + _cdivmod(rest, 1798 * k)[0] * 2 * k)
     seconds, ff = _cdivmod(n, base)
     minutes, ss = _cdivmod(seconds, 60)
     hours, mm = _cdivmod(minutes, 60)

@@ -254,7 +254,6 @@ def report_round_trip(prop: Property, value: list[float] | float) -> object:
 # Shadow's Opacity is 0-255 to ExtendScript and 0-100 to expressions), and
 # a result is clamped to the valid range on the way back (AE 2026).
 _PARAM_DEFS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_FIXED = 1.52587890625e-05
 
 
 def param_def(prop: Property) -> Chunk | None:
@@ -306,8 +305,8 @@ def _fixed_range(pard: Chunk | None) -> tuple[float, float, float | None] | None
     unless the slider displays a percentage."""
     if not isinstance(pard, ScalarPardChunk):
         return None
-    vmin = pard.valid_min_raw * _FIXED
-    vmax = pard.valid_max_raw * _FIXED
+    vmin = pard.valid_min_raw / 65536.0
+    vmax = pard.valid_max_raw / 65536.0
     tail = pard._trailing
     percent = len(tail) >= 4 and bool(int.from_bytes(tail[2:4], "big") & 1)
     return vmin, vmax, (100.0 / (vmax - vmin)) if percent else None
@@ -1142,8 +1141,7 @@ def _group_index(ctx: EvalContext, v: object) -> int:
     x = ops.to_num(v)
     if math.isnan(x) or math.isinf(x):
         return 0
-    n = int(x) & 0xFFFFFFFF
-    return n - (1 << 32) if n >= (1 << 31) else n
+    return ae_time.wrap32(int(x))
 
 
 def _property_group(ctx: EvalContext, node: PropertyBase, n: object) -> object:
