@@ -221,30 +221,6 @@ def js_str(v: object) -> str:
     return str(v)
 
 
-def legacy_str(v: object) -> str:
-    """`js_str` as the legacy engine prints, numbers to 15 digits."""
-    v = _unwrap(v)
-    if is_num(v) and not isinstance(v, bool):
-        return legacy_num_str(float(v))
-    if isinstance(v, list):
-        return ",".join("" if x is None else legacy_str(x) for x in v)
-    return js_str(v)
-
-
-def legacy_num_str(x: float) -> str:
-    """A number as the legacy engine prints it, 14 decimals below 1 and 15
-    significant digits otherwise, trailing zeros dropped (AE 2026)."""
-    if math.isnan(x) or math.isinf(x) or x == 0:
-        return num_to_str(x)
-    if 1e-6 <= abs(x) < 1:
-        return f"{x:.14f}".rstrip("0").rstrip(".")
-    mantissa, _, exponent = f"{x:.15g}".partition("e")
-    if not exponent:
-        return mantissa
-    sign = "+" if int(exponent) >= 0 else "-"
-    return f"{mantissa}e{sign}{abs(int(exponent))}"
-
-
 def num_to_str(x: float) -> str:
     if math.isnan(x):
         return "NaN"

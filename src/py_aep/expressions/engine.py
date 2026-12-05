@@ -9,6 +9,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, cast
 
+from ..enums.property import PropertyValueType
 from .bridge import JS_DIR, Bridge, js_sources
 from .ops import ExprError
 
@@ -113,7 +114,7 @@ class NodeEngine:
                 "op": "eval",
                 "src": expr,
                 "legacy": ctx.legacy,
-                "text": ctx.prop.match_name == "ADBE Text Document",
+                "text": ctx.prop.property_value_type == PropertyValueType.TEXT_DOCUMENT,
             }
         )
         while True:
