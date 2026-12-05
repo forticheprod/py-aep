@@ -59,12 +59,8 @@ jobs:
       uses: actions/setup-python@v7
       with:
         python-version: '3.7'
-    - name: Set up Node
-      uses: actions/setup-node@v5
-      with:
-        node-version: '24'
     - name: Install dependencies
-      run: pip install "pytest>=7.0,<8.0" "attrs>=20.1.0" "PyYAML>=5.1" "fonttools>=4.38,<4.39" "importlib_metadata" "typing_extensions>=3.7"
+      run: pip install "pytest>=7.0,<8.0" "attrs>=20.1.0" "PyYAML>=5.1" "fonttools>=4.38,<4.39" "importlib_metadata" "typing_extensions>=3.7" "nodejs-wheel-binaries>=22.13"
     - name: Check expressions are evaluated
       run: PYTHONPATH=src python -c "from py_aep import expressions; assert expressions.available()"
     - name: Test with pytest
@@ -87,14 +83,10 @@ jobs:
       uses: actions/setup-python@v7
       with:
         python-version: '3.x'
-    - name: Set up Node
-      uses: actions/setup-node@v5
-      with:
-        node-version: '24'
     - name: Install uv
       uses: astral-sh/setup-uv@v7
     - name: Install dependencies
-      run: uv sync --extra dev
+      run: uv sync --extra dev --extra expressions
     - name: Check expressions are evaluated
       run: uv run python -c "from py_aep import expressions; assert expressions.available()"
     - name: Test with pytest
@@ -122,14 +114,10 @@ jobs:
       uses: actions/setup-python@v7
       with:
         python-version: '3.13'
-    - name: Set up Node
-      uses: actions/setup-node@v5
-      with:
-        node-version: '24'
     - name: Install uv
       uses: astral-sh/setup-uv@v7
     - name: Install dependencies
-      run: uv sync --extra dev
+      run: uv sync --extra dev --extra expressions
     - name: Check expressions are evaluated
       run: uv run python -c "from py_aep import expressions; assert expressions.available()"
     - name: Test expressions with pytest

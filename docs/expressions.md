@@ -17,7 +17,14 @@ print(position.value_at_time(2.0, pre_expression=False))
 
 ## Requirements
 
-Expressions need Node 22.13 or later. py_aep looks for it in this order.
+Expressions need Node 22.13 or later. The `expressions` extra installs it
+from the `nodejs-wheel-binaries` package.
+
+```bash
+pip install py-aep[expressions]
+```
+
+py_aep looks for Node in this order.
 
 1. The executable named by the `PY_AEP_NODE` environment variable.
 2. The `nodejs-wheel-binaries` package, when it is installed.
