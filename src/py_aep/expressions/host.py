@@ -566,7 +566,7 @@ class EvalContext:
         values across one tick, another expression-driven stream its
         evaluated values, and a plain stream is differentiated analytically."""
         if not prop.keyframes and not prop.expression_enabled:
-            v = prop.value
+            v = prop._own_value()
             return [0.0] * live_dims(prop, plain(v)), None
         speed = None
         if prop is self.prop:
@@ -588,7 +588,7 @@ class EvalContext:
             raw = ae_keys.velocity_at_tick(self._keys(prop), ts, tu)
             vel = [x * prop._speed_factor for x in raw]
         else:
-            v = prop.value
+            v = prop._own_value()
             return [0.0] * (len(v) if isinstance(v, list) else 1), None
         # Two components on a 2-D layer, like the value.
         vel = vel[: live_dims(prop, vel)]
@@ -716,8 +716,10 @@ class EvalContext:
             raise ExprError("invalid numeric result (divide by zero?)")
         return ops.v_normalize(v)
 
-    def _noise(self, v: object) -> float:
-        x = self._val(v)
+    def _noise(self, *args: object) -> float:
+        if len(args) != 1:
+            raise _bad_method_args(self, "noise() needs exactly 1 argument")
+        x = self._val(args[0])
         if isinstance(x, list) and len(x) > 3:
             raise ExprError("noise() takes 1 to 3 coordinates")
         return core.noise(x)
@@ -1098,7 +1100,7 @@ def wrap(ctx: EvalContext, node: object) -> object:
 def _layer_param_target(prop: Property) -> Layer | None:
     """The layer a layer parameter names, `None` for none."""
     layers = prop._containing_layer.containing_comp.layers
-    index = int(cast("float", prop.value))
+    index = int(cast("float", prop._own_value()))
     return layers[index - 1] if 1 <= index <= len(layers) else None
 
 

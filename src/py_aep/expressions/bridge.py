@@ -100,19 +100,10 @@ class Bridge:
             return {"__e": str(e), "__m": 1}
         except ExprError as e:
             return {"__e": str(e)}
-        except (
-            KeyError,
-            IndexError,
-            TypeError,
-            ValueError,
-            AttributeError,
-            NotImplementedError,
-        ) as e:
-            return {"__e": f"{type(e).__name__}: {e}"}
 
     # entry points the JS side calls
     def get(self, hid: int, name: str) -> object:
-        # A HostFn has no members, its AttributeError goes back to JS.
+        # The members of a HostFn are not modelled.
         return self._guard(lambda: self._member(self.objs[hid], name))  # ty: ignore[invalid-argument-type]
 
     def text(self, hid: int) -> object:
