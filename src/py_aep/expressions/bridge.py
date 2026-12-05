@@ -7,7 +7,7 @@ import os
 from typing import TYPE_CHECKING
 
 from .host import MISSING, HostFn, HostObject, MissingMember, missing_member
-from .ops import ExprError, js_str
+from .ops import ExprError
 
 if TYPE_CHECKING:
     from typing import Callable
@@ -50,9 +50,8 @@ class Bridge:
             out["__o"] = 1
         if isinstance(obj, HostFn):
             out["__f"] = 1
-        kind = getattr(obj, "legacy_type", None)
-        if kind:
-            out["__t"] = kind
+        if isinstance(obj, HostObject):
+            out["__t"] = obj.legacy_class
         return out
 
     def out(self, v: object) -> object:
@@ -118,7 +117,7 @@ class Bridge:
 
     def text(self, hid: int) -> object:
         """The text of an object that has no value."""
-        return self._guard(lambda: js_str(self.objs[hid]))
+        return self._guard(lambda: self.objs[hid].text())
 
     def _member(self, obj: HostObject, name: str) -> object:
         v = obj.get(name)

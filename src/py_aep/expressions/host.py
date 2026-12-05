@@ -37,6 +37,7 @@ from ..enums import (
     ParagraphJustification,
 )
 from ..enums.property import KeyframeInterpolationType as KIT
+from ..enums.property import PropertyValueType as PVT
 from ..models.layers.layer import Layer
 from ..models.properties.property import _PERCENT_MATCH_NAMES, Property
 from ..models.properties.property_group import PropertyGroup
@@ -87,6 +88,9 @@ class HostFn:
     def call(self, args: list) -> object:
         return self.fn(*args)
 
+    def text(self) -> str:
+        raise ExprError("result is not a string")
+
 
 class HostObject:
     # The class the legacy engine names for a member the object does not
@@ -98,6 +102,11 @@ class HostObject:
 
     def call(self, args: list) -> object:
         raise ExprError("object is not callable")
+
+    def text(self) -> str:
+        """What the JavaScript engine prints for the object when it has no
+        value."""
+        raise ExprError("result is not a string")
 
 
 # --------------------------------------------------------------- helpers
@@ -371,7 +380,7 @@ def _evaluate(
     if not text.strip():
         return ctx.pre_value(prop, ctx.time)
     raw = engine.evaluate(text, ctx)
-    if prop.match_name == "ADBE Text Document":
+    if prop.property_value_type == PVT.TEXT_DOCUMENT:
         if isinstance(raw, HStyle):
             return raw.text_of(cast("str", ctx.pre_value(prop, ctx.time)))
         return text_result(raw, legacy)
@@ -380,35 +389,23 @@ def _evaluate(
 
 def text_result(raw: object, legacy: bool) -> str:
     """What a Source Text expression's result becomes, its string form
-    with each newline a return. The two engines differ on `null`, `undefined`, a
-    layer, a group and a property other than a text (AE 2026)."""
-    if (
-        legacy
-        and isinstance(raw, HProp)
-        and raw.prop.match_name != "ADBE Text Document"
-    ):
-        # A 1-D property shows its value (AE 2026).
-        if raw.prop.match_name in _SHAPE_MATCH_NAMES:
-            return "[object PathProperty]"
-        if isinstance(ops._unwrap(raw), list):
-            return "[object Property]"
-    if isinstance(raw, HGroup):
-        return "[object Group]" if legacy else raw.group.name
-    raw = ops._unwrap(raw)
+    with each newline a return. The runtime has already turned a legacy
+    number, array or plain-valued property into its text. Otherwise the
+    legacy engine names an object by its class, and the JavaScript engine
+    prints its value or its text (AE 2026)."""
+    if isinstance(raw, HostObject):
+        if legacy:
+            return f"[object {raw.legacy_class}]"
+        value = raw.get("value")
+        if value is MISSING:
+            return raw.text()
+        return text_result(value, legacy)
     if raw is None:
         return "null" if legacy else ""
     if raw is MISSING:
         return "undefined" if legacy else ""
-    if isinstance(raw, HLayer):
-        return "[object Layer]" if legacy else raw.layer.name
-    if isinstance(raw, HComp):
-        return "[object Comp]"
-    if isinstance(raw, HShape):
-        return "[object Path Object]"
-    if isinstance(raw, (HostObject, HostFn)):
+    if isinstance(raw, HostFn):
         raise ExprError("result is not a string")
-    if legacy:
-        return ops.legacy_str(raw).replace("\n", "\r")
     return ops.js_str(raw).replace("\n", "\r")
 
 
@@ -513,7 +510,7 @@ class EvalContext:
             value = prop._mask_inert_z(prop._clamp_to_range(value))
         else:
             value = prop.value_at_time(t)
-            if prop.match_name == "ADBE Text Document":
+            if prop.property_value_type == PVT.TEXT_DOCUMENT:
                 return cast("TextDocument", value).text
             if hasattr(value, "vertices"):
                 return HShape.from_shape(cast("Shape", value), mask_size(prop))
@@ -1053,8 +1050,20 @@ def wrap(ctx: EvalContext, node: object) -> object:
     if isinstance(node, PropertyGroup):
         return HGroup(ctx, node)
     if isinstance(node, Property):
+        if node.property_value_type == PVT.LAYER_INDEX:
+            # A layer parameter reads as the layer it names (AE 2026).
+            layer = _layer_param_target(node)
+            if layer is not None:
+                return HLayer(ctx, layer)
         return HProp(ctx, node)
     return node
+
+
+def _layer_param_target(prop: Property) -> Layer | None:
+    """The layer a layer parameter names, `None` for none."""
+    layers = prop._containing_layer.containing_comp.layers
+    index = int(cast("float", prop.value))
+    return layers[index - 1] if 1 <= index <= len(layers) else None
 
 
 def wrap_named(ctx: EvalContext, node: PropertyBase) -> object:
@@ -1113,8 +1122,8 @@ def _index_arg(ctx: EvalContext, v: object, position: int, native: str) -> int:
         return int(v)
     if isinstance(v, HProp):
         shown = "[object Property]"
-    elif isinstance(v, HLayer):
-        shown = "[object Layer]"
+    elif isinstance(v, HostObject):
+        shown = f"[object {v.legacy_class}]"
     elif v is MISSING:
         shown = "undefined"
     else:
@@ -1169,6 +1178,9 @@ class HComp(HostObject):
     def __init__(self, ctx: EvalContext, comp: CompItem) -> None:
         self.ctx = ctx
         self.comp = comp
+
+    def text(self) -> str:
+        return "[object Comp]"
 
     def get(self, name: str) -> object:
         c = self.comp
@@ -1251,12 +1263,11 @@ class HDefaultCamera(HostObject):
     Members other than these four are unprobed (AE 2026)."""
 
     legacy_class = "Camera"
-    legacy_type = "Camera"
 
     def __init__(self, comp: CompItem) -> None:
         self.comp = comp
 
-    def __str__(self) -> str:
+    def text(self) -> str:
         return "Default"
 
     def get(self, name: str) -> object:
@@ -1274,9 +1285,6 @@ class HDefaultCamera(HostObject):
 
 
 class HLayer(HostObject):
-    # The type the legacy engine names when `+` meets a layer.
-    legacy_type = "Layer"
-
     @property
     def legacy_class(self) -> str:
         return _LEGACY_LAYER_CLASS.get(self.layer._ldta.layer_type, "Layer")
@@ -1285,7 +1293,7 @@ class HLayer(HostObject):
         self.ctx = ctx
         self.layer = layer
 
-    def __str__(self) -> str:
+    def text(self) -> str:
         return self.layer.name
 
     def get(self, name: str, children: bool = True) -> object:
@@ -1366,6 +1374,12 @@ class HLayer(HostObject):
             return HostFn(
                 lambda key=ABSENT: self._child_of(
                     "ADBE Mask Parade", key, "mask", "int"
+                )
+            )
+        if name == "essentialProperty":
+            return HostFn(
+                lambda key=ABSENT: self._child_of(
+                    "ADBE Layer Overrides", key, "essentialProperty", "int"
                 )
             )
         if name == "sourceRectAtTime":
@@ -1626,11 +1640,15 @@ class HLayer(HostObject):
 class HSource(HostObject):
     """A footage item, a layer's source or `footage(name)`."""
 
+    js_type = "object"
     legacy_class = "Footage"
 
     def __init__(self, ctx: EvalContext, item: FootageItem) -> None:
         self.ctx = ctx
         self.item = item
+
+    def text(self) -> str:
+        return "[object Footage]"
 
     def get(self, name: str) -> object:
         item = self.item
@@ -1844,6 +1862,9 @@ class HStyle(HostObject):
 
     js_type = "object"
 
+    def text(self) -> str:
+        return "[object Object]"
+
     def __init__(
         self,
         ctx: EvalContext,
@@ -1939,6 +1960,9 @@ class HShape(HostObject):
 
     js_type = "object"
     legacy_class = "Path Object"
+
+    def text(self) -> str:
+        return "[object Path Object]"
 
     def __init__(
         self,
@@ -2076,9 +2100,6 @@ def _create_path(ctx: EvalContext, *args: object) -> HShape:
 
 
 # ------------------------------------------------------------ path members
-_SHAPE_MATCH_NAMES = frozenset({"ADBE Mask Shape", "ADBE Vector Shape"})
-
-
 def _grid16(rows: list) -> list:
     """Coordinates on the 1/16 grid, half up, as `points()` and the
     tangent readers report them (AE 2026)."""
@@ -2166,16 +2187,19 @@ def _path_at(segs: list, closed: bool, pct: float) -> tuple:
 
 
 class HDict(HostObject):
+    js_type = "object"
+
     def __init__(self, d: dict) -> None:
         self.d = d
 
     def get(self, name: str) -> object:
         return float(self.d[name]) if name in self.d else MISSING
 
+    def text(self) -> str:
+        return "[object Object]"
+
 
 class HGroup(HostObject):
-    legacy_type = "Group"
-
     def __init__(self, ctx: EvalContext, group: PropertyGroup) -> None:
         self.ctx = ctx
         self.group = group
@@ -2240,7 +2264,7 @@ class HGroup(HostObject):
             )
         return MISSING
 
-    def __str__(self) -> str:
+    def text(self) -> str:
         return self.group.name
 
     def call(self, args: list) -> object:
@@ -2391,13 +2415,12 @@ class HParams(HostObject):
     engine refuses a key it does not hold."""
 
     js_type = "object"
-    legacy_type = "Object"
 
     def __init__(self, ctx: EvalContext, params: dict) -> None:
         self.ctx = ctx
         self.params = params
 
-    def __str__(self) -> str:
+    def text(self) -> str:
         return "[object Object]"
 
     def get(self, name: str) -> object:
@@ -2407,6 +2430,8 @@ class HParams(HostObject):
 
 
 class HKey(HostObject):
+    js_type = "object"
+
     def __init__(self, ctx: EvalContext, prop: Property, index: int) -> None:
         self.ctx = ctx
         self.prop = prop
@@ -2414,7 +2439,10 @@ class HKey(HostObject):
 
     @property
     def legacy_class(self) -> str:
-        return "MarkerKey" if self.prop.match_name == "ADBE Marker" else "Key"
+        return "MarkerKey" if self.prop.property_value_type == PVT.MARKER else "Key"
+
+    def text(self) -> str:
+        return "[object Object]"
 
     def get(self, name: str) -> object:
         kf = self.prop.keyframes[self.index - 1]
@@ -2422,13 +2450,13 @@ class HKey(HostObject):
             return float(kf.time)
         if name == "index":
             return float(self.index)
-        if self.prop.match_name == "ADBE Marker":
+        if self.prop.property_value_type == PVT.MARKER:
             if name == "parameters":
                 return HParams(self.ctx, cast("MarkerValue", kf.value).params)
             field = _MARKER_FIELDS.get(name)
             return plain(getattr(kf.value, field)) if field is not None else MISSING
         value = plain(kf.value)
-        if self.prop.match_name == "ADBE Text Document":
+        if self.prop.property_value_type == PVT.TEXT_DOCUMENT:
             value = cast("TextDocument", value).text
         elif isinstance(value, list):
             # A 2-D layer's key has two components, like the value.
@@ -2451,20 +2479,26 @@ class HProp(HostObject):
 
     @property
     def legacy_class(self) -> str:
-        match_name = self.prop.match_name
-        if match_name == "ADBE Text Document":
+        value_type = self.prop.property_value_type
+        if value_type == PVT.TEXT_DOCUMENT:
             return "TextProperty"
-        if match_name in _SHAPE_MATCH_NAMES:
+        if value_type == PVT.SHAPE:
             return "PathProperty"
-        if match_name == "ADBE Marker":
+        if value_type == PVT.MARKER:
             return "MarkerProperty"
         return "Property"
+
+    def text(self) -> str:
+        return "[object Object]"
 
     # value protocol
     def expr_value(self) -> object:
         return self.value_at(self.ctx.time)
 
     def value_at(self, t: float) -> object:
+        # A marker property has no value (AE 2026).
+        if self.prop.property_value_type == PVT.MARKER:
+            return MISSING
         return self.ctx.prop_value_at(
             self.prop, t, allow_expression=self.prop is not self.ctx.prop
         )
@@ -2496,7 +2530,7 @@ class HProp(HostObject):
             return float(idx + 1) if idx is not None else MISSING
         if name == "propertyGroup":
             return HostFn(lambda n=ABSENT: _property_group(self.ctx, p, n))
-        if p.match_name == "ADBE Text Document" and name in (
+        if p.property_value_type == PVT.TEXT_DOCUMENT and name in (
             "wiggle",
             "temporalWiggle",
             "smooth",
@@ -2541,7 +2575,7 @@ class HProp(HostObject):
             if isinstance(v, list) and i < len(v):
                 return v[i]
             return MISSING
-        if p.match_name == "ADBE Text Document" and name in _TEXT_MEMBERS:
+        if p.property_value_type == PVT.TEXT_DOCUMENT and name in _TEXT_MEMBERS:
             return self._text_member(name)
         if name in ("items", "text", "textAtTime"):
             return self._menu_member(name)
@@ -2558,7 +2592,7 @@ class HProp(HostObject):
                 return _grid16(cast("list", cast("HostFn", shape.get(name)).fn()))
 
             return HostFn(member)
-        if p.match_name in _SHAPE_MATCH_NAMES:
+        if p.property_value_type == PVT.SHAPE:
             if name in ("pointOnPath", "tangentOnPath", "normalOnPath"):
                 return HostFn(lambda pct=ABSENT, t=ABSENT: self._on_path(name, pct, t))
             if name == "createPath":
@@ -2668,7 +2702,7 @@ class HProp(HostObject):
 
     def _key(self, i: object = ABSENT) -> object:
         kfs = self.prop.keyframes
-        if self.prop.match_name == "ADBE Marker" and isinstance(i, str):
+        if self.prop.property_value_type == PVT.MARKER and isinstance(i, str):
             # A marker is also addressed by its comment.
             for n, kf in enumerate(kfs):
                 if cast("MarkerValue", kf.value).comment == i:

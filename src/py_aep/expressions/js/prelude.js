@@ -67,10 +67,15 @@ function __val(v) {
 }
 
 // An object with no value prints as the host's text: a layer or a group as
-// its name, the default camera as "Default" (AE 2026).
-function __prim(p) {
+// its name, the default camera as "Default". As text, the legacy engine
+// names an object by its class, a text property by its text (AE 2026).
+function __prim(p, hint) {
+  if (__legacy && hint === 'string' && p.__ltype && p.__ltype !== 'TextProperty') return '[object ' + p.__ltype + ']';
   var v = __val(p);
-  return v === p ? __decode(__py_text(p.__hid)) : v;
+  if (v === p) return __decode(__py_text(p.__hid));
+  if (__isProxy(v)) return __prim(v, hint);
+  // A vector value prints as its elements.
+  return v !== null && typeof v === 'object' ? String(v) : v;
 }
 // Members an expression adds to a host object, by host id. AE keeps them on
 // a layer or a property, not on a comp (AE 2026).
@@ -87,13 +92,13 @@ function __proxy(ref) {
       if (k === '__fn') return ref.__f === 1;
       if (k === '__ltype') return ref.__t;
       if (typeof k === 'symbol') {
-        if (k === Symbol.toPrimitive) return function () { return __prim(p); };
+        if (k === Symbol.toPrimitive) return function (hint) { return __prim(p, hint); };
         return undefined;
       }
       var added = __addedOf(id);
       if (added && __own.call(added, k)) return added[k];
       if (k === 'valueOf') return function () { return __val(p); };
-      if (k === 'toString') return function () { return String(__prim(p)); };
+      if (k === 'toString') return function () { return String(__prim(p, 'string')); };
       if (k === 'prototype') return undefined;
       var r = __decode(__py_get(id, String(k)));
       if (r === undefined && k !== 'value') {
@@ -118,9 +123,9 @@ function __proxy(ref) {
       try { return __decode(__py_get(id, String(k))) !== undefined; } catch (e) { return !e.__missing; }
     },
     set: function (t, k, v) {
-      // A set of an existing member is ignored (AE 2026).
-      // The legacy engine keeps a new member on a comp too (AE 2026).
-      if ((plain && !__legacy) || typeof k === 'symbol') return true;
+      // A set of an existing member is ignored, and so is a new member of
+      // a comp, which the legacy engine keeps (AE 2026).
+      if ((ref.__t === 'Comp' && !__legacy) || typeof k === 'symbol') return true;
       var exists = false;
       try { exists = __decode(__py_get(id, String(k))) !== undefined; } catch (e) {}
       if (exists) return true;
@@ -157,12 +162,13 @@ var __scope = new Proxy({}, {
     // it raises its missing-member error. A top-level name the host also
     // has reads the host's value until the expression sets it.
     if (__own.call(__topNames, k) && !__hostHas(k)) return false;
-    if (__own.call(__local, k) || __hostHas(k)) return true;
+    if (__own.call(__local, k) || __hostHas(k) || __own.call(__LGLOBALS, k)) return true;
     return !__own.call(__LEGACY_GLOBALS, k);
   },
   get: function (t, k) {
     if (typeof k === 'symbol') return undefined;
     if (__own.call(__local, k)) return __local[k];
+    if (__legacy && __own.call(__LGLOBALS, k)) return __LGLOBALS[k];
     if (__legacy && !__hostHas(k)) throw __missing(k, 'global');
     return __decode(__py_scope_get(String(k)));
   },
@@ -222,8 +228,16 @@ function __operands(a, b) {
   return [a, b];
 }
 function __add(a, b) {
+  if (__legacy) {
+    // A string meets a property's number or array as a number, `"p=" +
+    // position` is [NaN, 250] (AE 2026).
+    var pa = __isProxy(a), pb = __isProxy(b);
+    a = __lhostOperand(a); b = __lhostOperand(b);
+    if (pa && typeof a !== 'string' && typeof b === 'string') b = Number(b);
+    if (pb && typeof b !== 'string' && typeof a === 'string') a = Number(a);
+    return __ladd(a, b);
+  }
   a = __val(a); b = __val(b);
-  if (__legacy) return __ladd(a, b);
   var joins = typeof a === 'string' || typeof b === 'string';
   if (!joins && (a === null || b === null)) {
     throw new TypeError("Cannot read properties of null (reading 'className')");
@@ -289,11 +303,45 @@ var __LEGACY_MEMBERS = {
     'PI', 'SQRT1_2', 'SQRT2'])),
   global: __set(__OBJECT_MEMBERS)
 };
+// The natives the legacy engine replaces. A member read and a global name
+// both give the replacement, so every call shape runs it (`String.call`,
+// `[String][0]`, an alias), and `constructor` and `instanceof` still match
+// (AE 2026).
+var __LNATIVE = new Map();
+function __lreplace(native, fn, name) {
+  Object.defineProperty(fn, 'name', { value: name });
+  __LNATIVE.set(native, fn);
+  return fn;
+}
+function __lnative(v) { return typeof v === 'function' && __LNATIVE.has(v) ? __LNATIVE.get(v) : v; }
+var __LString = __lreplace(String, function (v) { return arguments.length ? __lstr(v) : ''; }, 'String');
+__LString.prototype = String.prototype;
+__LString.fromCharCode = String.fromCharCode;
+// `Date()` is refused whatever the call shape. `Date.now()` is not.
+var __LDateFn = __lreplace(Date, function () { throw __aeError(__NO_DATE); }, 'Date');
+__LDateFn.prototype = Date.prototype;
+__LDateFn.parse = function parse(s) { return __lparse(__lstr(__val(s))); };
+__LDateFn.UTC = Date.UTC;
+__LDateFn.now = Date.now;
+__lreplace(Number.prototype.toString, function (radix) {
+  return radix === undefined || +radix === 10 ? __lnumStr(+this) : Number.prototype.toString.call(+this, radix);
+}, 'toString');
+__lreplace(Number.prototype.toLocaleString, function () { return __lnumStr(+this); }, 'toLocaleString');
+__lreplace(Number.prototype.toFixed, function (digits) {
+  var x = +this, n = digits === undefined ? 0 : Math.trunc(+digits);
+  if (!isFinite(x) || Math.abs(x) >= 1e21 || !(n >= 0 && n <= 100)) return Number.prototype.toFixed.call(x, digits);
+  return (x < 0 ? '-' : '') + __halfEven(Math.abs(x), n, true);
+}, 'toFixed');
+__lreplace(Array.prototype.join, function (sep) { return __ljoin(this, sep === undefined ? ',' : String(sep)); }, 'join');
+__lreplace(Array.prototype.toString, function () { return __ljoin(this, ','); }, 'toString');
+__lreplace(Array.prototype.toLocaleString, function () { return __ljoin(this, ','); }, 'toLocaleString');
+// The global names that read as a replacement.
+var __LGLOBALS = { String: __LString, Date: __LDateFn };
 // Statics of the built-in constructors on the legacy engine (AE 2026).
 var __LEGACY_STATICS = [
   [Number, __set(['MAX_VALUE', 'MIN_VALUE', 'NaN', 'NEGATIVE_INFINITY', 'POSITIVE_INFINITY', 'isFinite', 'isNaN'])],
-  [String, __set(['fromCharCode'])],
-  [Date, __set(['parse', 'UTC', 'now'])]
+  [__LString, __set(['fromCharCode'])],
+  [__LDateFn, __set(['parse', 'UTC', 'now'])]
 ];
 function __lclass(v) {
   if (Array.isArray(v)) return 'Array';
@@ -337,17 +385,7 @@ function __lget(obj, key) {
   if (k === 'name' && typeof obj === 'function' && obj.name === '') return 'anonymous';
   // ES3's smallest number is the smallest normal one (AE 2026).
   if (obj === Number && k === 'MIN_VALUE') return 2.2250738585072014e-308;
-  if (obj === Date && k === 'now') return function () { throw __aeError(__NO_DATE); };
-  if (obj === Date && k === 'parse') return function (s) { return __lparse(__lstr(__val(s))); };
-  if (typeof obj === 'number' && (k === 'toLocaleString' || k === 'toString')) {
-    return function (radix) {
-      return radix === undefined || +radix === 10 ? __lnumStr(+this) : Number.prototype.toString.call(+this, radix);
-    };
-  }
-  if (Array.isArray(obj) && (k === 'join' || k === 'toString')) {
-    return function (sep) { return __ljoin(this, k === 'join' && sep !== undefined ? String(sep) : ','); };
-  }
-  return obj[k];
+  return __lnative(obj[k]);
 }
 function __lfn(text) { return __aeError('Function ' + text + ' is undefined'); }
 function __lcall(obj, key, text) {
@@ -362,8 +400,6 @@ function __lcallId(name, get) {
   try { f = get(); } catch (e) { if (e.__missing || e instanceof ReferenceError) throw __lfn(name); throw e; }
   if (typeof f !== 'function') throw __lfn(name);
   var args = Array.prototype.slice.call(arguments, 2);
-  if (f === String) return args.length ? __lstr(__val(args[0])) : '';
-  if (f === Date) throw __aeError(__NO_DATE);
   return Reflect.apply(f, undefined, args);
 }
 // A function expression called directly runs with itself as `this`.
@@ -375,8 +411,8 @@ function __lnew(name, get) {
     throw e;
   }
   var args = Array.prototype.slice.call(arguments, 2);
-  if (F === Date) return __ldateNew(args);
-  return Reflect.construct(F, args);
+  if (F === __LDateFn) return __ldateNew(args);
+  return Reflect.construct(F === __LString ? String : F, args);
 }
 // The legacy engine's layers and properties are plain objects.
 function __ltypeof(v) { return __isProxy(v) ? 'object' : typeof v; }
@@ -400,6 +436,7 @@ function __lcaught(e) {
 // a layer.
 function __lrefuse(v) {
   if (v instanceof Date) throw __aeError(__objectMsg('Date'));
+  if (v instanceof String) throw __aeError(__objectMsg('String'));
   if (v instanceof Error) throw __aeError(__objectMsg('Error'));
   if (__isProxy(v)) {
     if (v.__ltype) throw __aeError(__objectMsg(v.__ltype));
@@ -413,11 +450,26 @@ function __lnumStr(x) {
   if (x !== x || !isFinite(x) || x === 0) return String(x);
   // Below 1e-6 the exponent form, `1e-7` (AE 2026).
   var a = Math.abs(x);
-  var s = a < 1 && a >= 1e-6 ? x.toFixed(14) : x.toPrecision(15);
+  var s = (x < 0 ? '-' : '') + (a < 1 && a >= 1e-6 ? __halfEven(a, 14, true) : __halfEven(a, 15, false));
   var e = s.indexOf('e');
   var m = e < 0 ? s : s.slice(0, e);
   if (m.indexOf('.') >= 0) m = m.replace(/0+$/, '').replace(/\.$/, '');
   return m + (e < 0 ? '' : s.slice(e));
+}
+// A positive `a` to `n` decimals or significant digits as the legacy
+// engine rounds it, a tie to the even digit where toFixed and toPrecision
+// round it up (AE 2026, `(0.125).toFixed(2)` is 0.12).
+var __f64 = new Float64Array(1), __u64 = new BigUint64Array(__f64.buffer);
+function __digits(s) { return s.replace(/e.*$/, '').replace('.', ''); }
+function __halfEven(a, n, fixed) {
+  var s = fixed ? a.toFixed(n) : a.toPrecision(n);
+  var kept = __digits(s);
+  var all = __digits(fixed ? a.toFixed(Math.min(100, n + 25)) : a.toPrecision(Math.min(100, n + 25)));
+  if (!/^50*$/.test(all.slice(kept.length)) || +kept[kept.length - 1] % 2 === 0) return s;
+  // The double just below rounds down.
+  __f64[0] = a;
+  __u64[0] -= 1n;
+  return fixed ? __f64[0].toFixed(n) : __f64[0].toPrecision(n);
 }
 function __lstr(v) {
   if (typeof v === 'number') return __lnumStr(v);
@@ -660,19 +712,50 @@ function __joinsWide(v) {
   for (var i = 0; i < v.length; i++) if (Array.isArray(v[i]) && v[i].length > 1) return true;
   return false;
 }
+// A host object under the legacy engine's `+` stands for its value, and
+// one with no plain value is refused (AE 2026).
+function __lhostOperand(v) {
+  if (!__isProxy(v)) return v;
+  var r = __val(v);
+  if (r === v || __isProxy(r)) throw __aeError(__objectMsg(v.__ltype));
+  return r;
+}
+// An array meeting a string under the legacy engine's `+`. An undefined
+// element is an error, a property stands for a number or an array, and any
+// other host object or text property is refused (AE 2026).
+function __ljoinOperand(v) {
+  if (!Array.isArray(v)) return v;
+  var out = [];
+  for (var i = 0; i < v.length; i++) {
+    var x = v[i];
+    if (x === undefined) throw __aeError(__NULL_OPERAND);
+    if (__isProxy(x)) {
+      var r = __val(x);
+      if (r === x || __isProxy(r) || typeof r === 'string') throw __aeError(__objectMsg(x.__ltype));
+      x = r;
+    }
+    out.push(x);
+  }
+  return out;
+}
 // `+` on the legacy engine: a string meets an array as a number, and a
 // one-element array as its element (`"2" + [1, 2]` is [3, 2]).
 function __ladd(a, b) {
   __lrefuse(a); __lrefuse(b);
   var joins = typeof a === 'string' || typeof b === 'string';
-  if (joins && (__joinsWide(a) || __joinsWide(b))) throw __aeError('array piece can’t expand to more than one value');
   if (joins && (Array.isArray(a) || Array.isArray(b))) {
+    a = __ljoinOperand(a); b = __ljoinOperand(b);
+    if (__joinsWide(a) || __joinsWide(b)) throw __aeError('array piece can’t expand to more than one value');
     if (Array.isArray(a) && a.length === 1) a = a[0];
     if (Array.isArray(b) && b.length === 1) b = b[0];
-    a = __strNum(a); b = __strNum(b);
-  } else if (joins) {
-    return __lstr(a) + __lstr(b);
+    // A sum that holds NaN is an error (AE 2026, `"v=" + [0, 0]`).
+    var out = __pair(__strNum(a), __strNum(b), function (x, y) { return x + y; }, '+');
+    if (Array.isArray(out) && out.some(function (x) { return x !== x; })) {
+      throw __aeError('invalid numeric result (divide by zero?)');
+    }
+    return out;
   }
+  if (joins) return __lstr(a) + __lstr(b);
   return __pair(a, b, function (x, y) { return x + y; }, '+');
 }
 
@@ -985,6 +1068,18 @@ function __sweep() {
   }
 }
 
+// A legacy Source Text result. A number or an array prints as the legacy
+// engine prints them, a property with a plain value as that value, and any
+// other object goes to the host, which names it (AE 2026).
+function __ltext(r) {
+  if (__isProxy(r)) {
+    var v = __val(r);
+    if (v === r || (typeof v !== 'number' && typeof v !== 'string' && typeof v !== 'boolean')) return r;
+    r = v;
+  }
+  return typeof r === 'number' || Array.isArray(r) ? __lstr(r) : r;
+}
+
 // `text`: the property is a Source Text, whose result the legacy engine
 // names rather than reads when it is a property ("[object Property]").
 function __evaluate(src, legacy, text) {
@@ -1009,7 +1104,7 @@ function __evaluate(src, legacy, text) {
     with (__scope) {
       eval(__entry.code);
     }
-    return __encode(__legacy && text ? __cv : __val(__cv));
+    return __encode(__legacy && text ? __ltext(__cv) : __val(__cv));
   } finally {
     __legacy = saved[0]; __has = saved[1]; __local = saved[2]; __depth = saved[3]; __added = saved[4];
     __topNames = saved[5]; __proxies = saved[6];
