@@ -27,12 +27,13 @@ from typing import TYPE_CHECKING, cast
 
 from ..enums.property import KeyframeInterpolationType as KIT
 from ..resolvers.interpolation import (
-    _cubic_1d,
     _distance_curve,
+    _eased_value,
     _run_bounds,
     _run_splines,
     _segment_curve,
     _t_on_axis,
+    _value_handles,
     spatial_location,
 )
 from . import time_format as ae_time
@@ -42,9 +43,7 @@ if TYPE_CHECKING:
 
     from ..models.properties.keyframe import Keyframe
     from ..models.properties.property import Property
-
-# A LINEAR side's handle, not 1/6 (bit-exact against AE 2026's values).
-LINEAR_HANDLE = 0.16666666667
+    from ..resolvers.interpolation import _Side
 
 # AE's slope on a vertical tangent, where the curve's dx is under 1e-12.
 _VERTICAL_SLOPE_EPS = 1e-12
@@ -138,20 +137,24 @@ def segment_start(keys: list[Keyframe], tu: int) -> int:
     return lo
 
 
+def _sides(k0: Key, k1: Key, d: int) -> tuple[_Side, _Side]:
+    """`(speed, influence)` of dimension `d` on each BEZIER side of a
+    segment, `None` on a LINEAR one."""
+    out_side = None
+    if k0.out_type == KIT.BEZIER:
+        out_side = (k0.out_speed[d], k0.out_influence[d])
+    in_side = None
+    if k1.in_type == KIT.BEZIER:
+        in_side = (k1.in_speed[d], k1.in_influence[d])
+    return out_side, in_side
+
+
 def _curve(k0: Key, k1: Key, d: int, dt: float) -> list[tuple[float, float]]:
     """The (seconds, value) cubic of dimension `d` between two keys."""
     v0 = k0.value[d]
     v1 = k1.value[d]
-    if k0.out_type == KIT.BEZIER:
-        io = k0.out_influence[d]
-        p1 = (dt * io + 0.0, dt * io * k0.out_speed[d] + v0)
-    else:
-        p1 = (dt * LINEAR_HANDLE, (v1 - v0) * LINEAR_HANDLE + v0)
-    if k1.in_type == KIT.BEZIER:
-        reach = -k1.in_influence[d] * dt
-        p2 = (reach + dt, reach * k1.in_speed[d] + v1)
-    else:
-        p2 = (dt - dt * LINEAR_HANDLE, v1 - (v1 - v0) * LINEAR_HANDLE)
+    out_side, in_side = _sides(k0, k1, d)
+    p1, p2 = _value_handles(out_side, in_side, v0, v1, dt)
     return [(0.0, v0), p1, p2, (dt, v1)]
 
 
@@ -174,13 +177,8 @@ def value_at_tick(keys: KeyList, ts: float, tu: int) -> list[float]:
     x = float(tu - k0.time_units) / ts
     out = []
     for d in range(len(k0.value)):
-        curve = _curve(k0, k1, d, dt)
-        y0, y1, y2, y3 = (p[1] for p in curve)
-        if y0 == y1 == y2 == y3:
-            out.append(y0)
-            continue
-        t = _t_on_axis(curve, 0, x)
-        out.append(_cubic_1d(y0, y1, y2, y3, t))
+        out_side, in_side = _sides(k0, k1, d)
+        out.append(_eased_value(k0.value[d], k1.value[d], out_side, in_side, dt, x))
     return out
 
 
