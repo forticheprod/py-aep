@@ -57,11 +57,16 @@ function __isProxy(v) {
   return (typeof v === 'function' || (v !== null && typeof v === 'object')) && v.__hid !== undefined;
 }
 
-// A host property used as a value: its `value` member.
+// A host property used as a value: its `value` member. An object with no
+// value is asked once per evaluation.
+var __noValue = {};
 function __val(v) {
   if (__isProxy(v)) {
-    var r = __decode(__py_get(v.__hid, 'value'));
-    return r === undefined ? v : r;
+    var id = v.__hid;
+    if (__own.call(__noValue, id)) return v;
+    var r = __decode(__py_get(id, 'value'));
+    if (r !== undefined) return r;
+    __noValue[id] = true;
   }
   return v;
 }
@@ -140,9 +145,11 @@ function __proxy(ref) {
 }
 
 // Which names the host scope holds does not change during one evaluation,
-// so each is asked once. The glue's own `__` names never are.
+// so each is asked once, and the ones it always holds never. The glue's
+// own `__` names never are.
 // An expression may also assign a host name (`var comp = comp("x")`): AE
 // runs it where those names are plain globals, so the new value wins.
+var __HOST_NAMES = {};
 var __has = {};
 var __local = {};
 // The legacy engine's own top-level names, which live in the evaluation's
@@ -1089,13 +1096,14 @@ function __evaluate(src, legacy, text) {
     for (var i = 0; i < names.length; i++) __baseline[names[i]] = 1;
   }
   // One expression can evaluate another (a property that carries one).
-  var saved = [__legacy, __has, __local, __depth, __added, __topNames, __proxies];
+  var saved = [__legacy, __has, __local, __depth, __added, __topNames, __proxies, __noValue];
   __legacy = legacy === true;
   __depth++;
-  __has = {};
+  __has = Object.create(__HOST_NAMES);
   __local = {};
   __added = {};
   __proxies = {};
+  __noValue = {};
   try {
     // Only `__` names here: the scope answers for every other one.
     var __entry = __rewrite(src);
@@ -1107,7 +1115,7 @@ function __evaluate(src, legacy, text) {
     return __encode(__legacy && text ? __ltext(__cv) : __val(__cv));
   } finally {
     __legacy = saved[0]; __has = saved[1]; __local = saved[2]; __depth = saved[3]; __added = saved[4];
-    __topNames = saved[5]; __proxies = saved[6];
+    __topNames = saved[5]; __proxies = saved[6]; __noValue = saved[7];
     if (__depth === 0) __sweep();
   }
 }

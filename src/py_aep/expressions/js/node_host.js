@@ -61,6 +61,7 @@ function makeRealm(m) {
   var names = Object.getOwnPropertyNames(realm);
   for (var k = 0; k < m.sources.length; k++) vm.runInContext(m.sources[k], realm);
   realm.__ecmaVersion = m.ecma;
+  for (var i = 0; i < m.names.length; i++) realm.__HOST_NAMES[m.names[i]] = true;
   vm.runInContext('(' + restrict + ')', realm)(names, m.keep, m.mask);
   vm.runInContext('(' + glue + ')', realm)(request);
   return realm;
