@@ -101,19 +101,12 @@ what it refuses or cannot cover:
 
 ### Property.value When Expressions Are Enabled
 
-When `Property.expression_enabled` is `True`, the `value` attribute contains
-the **last static or keyframed value** stored in the binary file - not the
-result of evaluating the expression. After Effects computes expression results
-at runtime using its expression engine; py_aep has no expression evaluator.
+`Property.value` evaluates the expression when Node 22.13 or later is
+available, and otherwise returns the value before the expression. See
+[Expressions](expressions.md) for what is evaluated and the known
+differences from After Effects.
 
-```python
-prop = layer.transform.property("ADBE Position")
-if prop.expression_enabled:
-    # prop.value is the pre-expression value, not the expression result
-    print(prop.expression)  # the expression string is available
-```
-
-The same holds for the layer geometry methods:
+The layer geometry methods always use values before expressions:
 `AVLayer.source_point_to_comp`, `AVLayer.comp_point_to_source` and
 `AVLayer.source_rect_at_time` evaluate the transform chain (parents and the
 active camera included) and the layer content from **pre-expression**
@@ -123,9 +116,9 @@ expression results.
 
 ### Property.expression_error
 
-`Property.expression_error` is always an empty string. After Effects computes
-expression errors at runtime when it evaluates the expression engine; this
-information is not stored in the binary `.aep` file.
+`Property.expression_error` is not stored in the `.aep` file. It is set when
+py_aep evaluates the expression, so it stays an empty string until `value`
+or `value_at_time(time, pre_expression=False)` is read.
 
 ## Property Metadata
 
