@@ -358,11 +358,14 @@ def evaluate_property(
     time: float,
     ae_engine: str,
     expr: str | None = None,
+    profile: str = "js25",
 ) -> object:
     """Evaluate `prop`'s expression (or `expr`) at comp `time` with
     `engine` and return what AE reports for the property. `ae_engine` is the
-    project's expression engine, "extendscript" or "javascript-1.0"."""
-    return _evaluate(engine, prop, time, ae_engine == "extendscript", expr, ())
+    project's expression engine, "extendscript" or "javascript-1.0", and
+    `profile` the AE versions to evaluate as, a name in `js/profiles.json`."""
+    legacy = ae_engine == "extendscript"
+    return _evaluate(engine, prop, time, legacy, profile, expr, ())
 
 
 def _evaluate(
@@ -370,13 +373,14 @@ def _evaluate(
     prop: Property,
     time: float,
     legacy: bool,
+    profile: str,
     expr: str | None,
     active: tuple,
 ) -> object:
     """`evaluate_property` inside the evaluations of `active`, the
     properties whose expressions are already running."""
     text = prop.expression if expr is None else expr
-    ctx = EvalContext(prop, time, engine, legacy, active + (prop,))
+    ctx = EvalContext(prop, time, engine, legacy, profile, active + (prop,))
     if not text.strip():
         return ctx.pre_value(prop, ctx.time)
     raw = engine.evaluate(text, ctx)
@@ -419,6 +423,7 @@ class EvalContext:
         time: float,
         engine: NodeEngine,
         legacy: bool,
+        profile: str,
         active: tuple,
     ) -> None:
         self.prop = prop
@@ -428,6 +433,7 @@ class EvalContext:
         # The JavaScript engine, which a property read evaluates again with.
         self.engine = engine
         self.legacy = legacy
+        self.profile = profile
         # The properties whose expressions are running, this one last.
         self.active = active
         # The evaluation time is the layer time AE lands on, seen from the
@@ -468,7 +474,9 @@ class EvalContext:
         if allow_expression and prop.expression_enabled and not running:
             if len(self.active) > 9:
                 raise ExprError("expression reference cycle")
-            value = _evaluate(self.engine, prop, t, self.legacy, None, self.active)
+            value = _evaluate(
+                self.engine, prop, t, self.legacy, self.profile, None, self.active
+            )
             if isinstance(value, dict) and value.get("shape"):
                 # A path expression's result, back to a path value.
                 return HShape(

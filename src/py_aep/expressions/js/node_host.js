@@ -1,7 +1,8 @@
-// Runs the prelude in Node and answers Python over stdin/stdout, one JSON
-// message per line. Host calls block on stdin, so they stay synchronous for
-// the expression. Python may send a nested eval while this side waits for a
-// reply.
+// Runs the prelude in Node and answers Python over stdin/stdout, one message
+// per line. Host calls block on stdin, so they stay synchronous for the
+// expression. Python may send a nested eval while this side waits for a
+// reply. Each profile's expressions run in a realm of their own, out of reach
+// of this file's code.
 'use strict';
 var fs = require('fs');
 var vm = require('vm');
@@ -9,12 +10,19 @@ var StringDecoder = require('string_decoder').StringDecoder;
 var exit = process.exit.bind(process);
 var BufferRef = Buffer;
 
+// Wall-clock milliseconds an evaluation may run. Python ends the process
+// after 5 s of JavaScript time, so this only stops a runaway expression
+// once Python is gone.
+var BACKSTOP = 300000;
+
 var decoder = new StringDecoder('utf8');
 var pending = '';
 var buf = BufferRef.alloc(65536);
+var realms = {};
+var run = new vm.Script('__evaluate(__args.src, __args.legacy, __args.text)');
 
-// Leaves the expression realm with AE's globals and our `__` names only, and
-// removes the built-ins AE's V8 does not have yet.
+// Leaves the realm with AE's globals and the prelude's `__` names only, and
+// removes the built-ins AE's V8 does not have yet. Runs in the realm.
 function restrict(names, keep, mask) {
   var allowed = {};
   for (var i = 0; i < keep.length; i++) allowed[keep[i]] = 1;
@@ -31,6 +39,31 @@ function restrict(names, keep, mask) {
     for (; p < parts.length - 1 && obj; p++) obj = obj[parts[p]];
     if (obj) { try { delete obj[parts[parts.length - 1]]; } catch (e) {} }
   }
+}
+
+// The host calls, which run in the realm. A reply is parsed there, so its
+// arrays and objects are the realm's own.
+function glue(request) {
+  var parse = JSON.parse;
+  globalThis.__py_get = function (hid, name) { return parse(request({ op: 'get', hid: hid, name: name })); };
+  globalThis.__py_call = function (hid, args) { return parse(request({ op: 'call', hid: hid, args: args })); };
+  globalThis.__py_text = function (hid) { return parse(request({ op: 'text', hid: hid })); };
+  globalThis.__py_scope_get = function (name) { return parse(request({ op: 'scope_get', name: name })); };
+  globalThis.__py_scope_has = function (name) { return parse(request({ op: 'scope_has', name: name })); };
+  // AE's global prints as "[object Object]" and its console has `log` only.
+  try { delete globalThis[Symbol.toStringTag]; } catch (e) {}
+  globalThis.console = { log: function () {} };
+}
+
+function makeRealm(m) {
+  var realm = vm.createContext(vm.constants.DONT_CONTEXTIFY);
+  // The realm's own globals, before the prelude adds its names.
+  var names = Object.getOwnPropertyNames(realm);
+  for (var k = 0; k < m.sources.length; k++) vm.runInContext(m.sources[k], realm);
+  realm.__ecmaVersion = m.ecma;
+  vm.runInContext('(' + restrict + ')', realm)(names, m.keep, m.mask);
+  vm.runInContext('(' + glue + ')', realm)(request);
+  return realm;
 }
 
 function readLine() {
@@ -62,40 +95,31 @@ function send(msg) {
 
 function handle(m) {
   if (m.op === 'eval') {
+    var realm = realms[m.profile];
+    realm.__args = m;
     try {
-      send({ op: 'result', value: globalThis.__evaluate(m.src, m.legacy, m.text) });
+      send({ op: 'result', value: run.runInContext(realm, { timeout: BACKSTOP }) });
     } catch (e) {
       // An empty name is an AE error worded without a type.
       var name = e && typeof e.name === 'string' ? e.name : 'Error';
       var message = e && e.message !== undefined ? e.message : String(e);
       send({ op: 'error', name: name, message: String(message) });
     }
-  } else if (m.op === 'load') {
-    // Node's own globals, before the prelude adds its names.
-    var names = Object.getOwnPropertyNames(globalThis);
-    for (var k = 0; k < m.sources.length; k++) vm.runInThisContext(m.sources[k]);
-    globalThis.__ecmaVersion = m.ecma;
-    restrict(names, m.keep, m.mask);
-    // AE's global prints as "[object Object]" and its console has `log` only.
-    try { delete globalThis[Symbol.toStringTag]; } catch (e) {}
-    globalThis.console = { log: function () {} };
+  } else if (m.op === 'realm') {
+    realms[m.name] = makeRealm(m);
     send({ op: 'ok' });
   }
 }
 
+// Sends a host call and returns the text of its reply, answering the nested
+// evaluations Python sends meanwhile.
 function request(msg) {
   send(msg);
   for (;;) {
-    var m = JSON.parse(readLine());
-    if (m.op === 'reply') return m.value;
-    handle(m);
+    var line = readLine();
+    if (line.charCodeAt(0) === 82) return line.slice(1);
+    handle(JSON.parse(line));
   }
 }
-
-globalThis.__py_get = function (hid, name) { return request({ op: 'get', hid: hid, name: name }); };
-globalThis.__py_call = function (hid, args) { return request({ op: 'call', hid: hid, args: args }); };
-globalThis.__py_text = function (hid) { return request({ op: 'text', hid: hid }); };
-globalThis.__py_scope_get = function (name) { return request({ op: 'scope_get', name: name }); };
-globalThis.__py_scope_has = function (name) { return request({ op: 'scope_has', name: name }); };
 
 for (;;) handle(JSON.parse(readLine()));
