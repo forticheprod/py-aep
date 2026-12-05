@@ -186,7 +186,8 @@ class NodeEngine:
         self.stdin = cast("IO[bytes]", self.proc.stdin)
         self.stdout = cast("IO[bytes]", self.proc.stdout)
 
-    def _realm(self, profile: str) -> None:
+    def _realm(self, ctx: EvalContext) -> None:
+        profile = ctx.profile
         with open(_PROFILES, encoding="utf-8") as f:
             data = json.load(f)
         spec = data["profiles"][profile]
@@ -202,24 +203,25 @@ class NodeEngine:
                 "ecma": spec["ecma"],
                 "keep": keep,
                 "mask": spec["hide"],
+                "names": ctx.scope_names(),
             }
         )
         self._read()
         self.realms.add(profile)
 
-    def _ready(self, profile: str) -> None:
+    def _ready(self, ctx: EvalContext) -> None:
         """Starts Node if it is not running for this process, and the
         profile's realm if it has none."""
         if self.proc is None or self.proc.poll() is not None or self.pid != os.getpid():
             self._start()
             try:
-                self._realm(profile)
+                self._realm(ctx)
             except ExprError:
                 self.failures += 1
                 raise
             self.failures = 0
-        elif profile not in self.realms:
-            self._realm(profile)
+        elif ctx.profile not in self.realms:
+            self._realm(ctx)
 
     def _write(self, data: bytes) -> None:
         try:
@@ -251,7 +253,7 @@ class NodeEngine:
         with self._lock:
             if self.depth == 0:
                 self.timed_out = False
-                self._ready(ctx.profile)
+                self._ready(ctx)
                 self.spent = 0.0
                 self.js_since = None
                 self.armed = True

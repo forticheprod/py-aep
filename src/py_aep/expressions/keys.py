@@ -108,16 +108,34 @@ def tick(prop: Property, time: float) -> tuple[int, float]:
     return ae_time.snap_tick(layer_time, ts), ts
 
 
-def keys_of(prop: Property) -> list[Key]:
-    return [Key(kf) for kf in prop.keyframes]
+class KeyList:
+    """The keys of a stream, each built on first use."""
+
+    def __init__(self, keyframes: list[Keyframe]) -> None:
+        self.keyframes = keyframes
+        self._built: dict[int, Key] = {}
+
+    def __getitem__(self, i: int) -> Key:
+        if i < 0:
+            i += len(self.keyframes)
+        key = self._built.get(i)
+        if key is None:
+            key = self._built[i] = Key(self.keyframes[i])
+        return key
 
 
-def segment_start(keys: list[Key] | list[Keyframe], tu: int) -> int:
-    """Index of the key starting the segment that holds tick `tu`."""
-    i = 0
-    while i < len(keys) - 2 and keys[i + 1].time_units <= tu:
-        i += 1
-    return i
+def segment_start(keys: list[Keyframe], tu: int) -> int:
+    """Index of the key starting the segment that holds tick `tu`, the last
+    key at or before it but never the last key."""
+    lo = 0
+    hi = len(keys) - 2
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if keys[mid].time_units <= tu:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
 
 
 def _curve(k0: Key, k1: Key, d: int, dt: float) -> list[tuple[float, float]]:
@@ -137,12 +155,13 @@ def _curve(k0: Key, k1: Key, d: int, dt: float) -> list[tuple[float, float]]:
     return [(0.0, v0), p1, p2, (dt, v1)]
 
 
-def value_at_tick(keys: list[Key], ts: float, tu: int) -> list[float]:
-    if tu <= keys[0].time_units or len(keys) == 1:
+def value_at_tick(keys: KeyList, ts: float, tu: int) -> list[float]:
+    kfs = keys.keyframes
+    if tu <= kfs[0].time_units or len(kfs) == 1:
         return list(keys[0].value)
-    if tu >= keys[-1].time_units:
+    if tu >= kfs[-1].time_units:
         return list(keys[-1].value)
-    i = segment_start(keys, tu)
+    i = segment_start(kfs, tu)
     k0, k1 = keys[i], keys[i + 1]
     if tu == k0.time_units or k0.out_type == KIT.HOLD:
         return list(k0.value)
@@ -183,12 +202,13 @@ def _deriv_from_x(curve: list[tuple[float, float]], x: float) -> float:
     return dy / dx
 
 
-def velocity_at_tick(keys: list[Key], ts: float, tu: int) -> list[float]:
+def velocity_at_tick(keys: KeyList, ts: float, tu: int) -> list[float]:
     """Analytic velocity of a non-spatial stream at tick `tu`."""
+    kfs = keys.keyframes
     n = len(keys[0].value)
-    if tu < keys[0].time_units or tu > keys[-1].time_units or len(keys) == 1:
+    if tu < kfs[0].time_units or tu > kfs[-1].time_units or len(kfs) == 1:
         return [0.0] * n
-    i = min(segment_start(keys, tu), len(keys) - 2)
+    i = segment_start(kfs, tu)
     k0, k1 = keys[i], keys[i + 1]
     if KIT.HOLD in (k0.out_type, k1.in_type):
         return [0.0] * n

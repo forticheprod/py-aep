@@ -364,26 +364,21 @@ def evaluate_property(
     `engine` and return what AE reports for the property. `ae_engine` is the
     project's expression engine, "extendscript" or "javascript-1.0", and
     `profile` the AE versions to evaluate as, a name in `js/profiles.json`."""
-    legacy = ae_engine == "extendscript"
-    return _evaluate(engine, prop, time, legacy, profile, expr, ())
+    run = Run(engine, ae_engine == "extendscript", profile)
+    return _evaluate(run, prop, time, expr, ())
 
 
 def _evaluate(
-    engine: NodeEngine,
-    prop: Property,
-    time: float,
-    legacy: bool,
-    profile: str,
-    expr: str | None,
-    active: tuple,
+    run: Run, prop: Property, time: float, expr: str | None, active: tuple
 ) -> object:
     """`evaluate_property` inside the evaluations of `active`, the
     properties whose expressions are already running."""
+    legacy = run.legacy
     text = prop.expression if expr is None else expr
-    ctx = EvalContext(prop, time, engine, legacy, profile, active + (prop,))
+    ctx = EvalContext(prop, time, run, active + (prop,))
     if not text.strip():
         return ctx.pre_value(prop, ctx.time)
-    raw = engine.evaluate(text, ctx)
+    raw = run.engine.evaluate(text, ctx)
     if prop.property_value_type == PVT.TEXT_DOCUMENT:
         if isinstance(raw, HStyle):
             return raw.text_of(cast("str", ctx.pre_value(prop, ctx.time)))
@@ -414,6 +409,18 @@ def text_result(raw: object, legacy: bool) -> str:
 
 
 # ------------------------------------------------------------- context
+class Run:
+    """What the evaluations inside one top-level evaluation share."""
+
+    def __init__(self, engine: NodeEngine, legacy: bool, profile: str) -> None:
+        self.engine = engine
+        self.legacy = legacy
+        self.profile = profile
+        # Property values by property id, time and, for an evaluated value,
+        # the expressions running around it.
+        self.memo: dict = {}
+
+
 class EvalContext:
     """One evaluation of one property at one time."""
 
@@ -421,19 +428,18 @@ class EvalContext:
         self,
         prop: Property,
         time: float,
-        engine: NodeEngine,
-        legacy: bool,
-        profile: str,
+        run: Run,
         active: tuple,
     ) -> None:
         self.prop = prop
         self.layer = prop._containing_layer
         self.comp = self.layer.containing_comp
         self.tb = int(self.comp._cdta.internal_timebase)
+        self.run = run
         # The JavaScript engine, which a property read evaluates again with.
-        self.engine = engine
-        self.legacy = legacy
-        self.profile = profile
+        self.engine = run.engine
+        self.legacy = run.legacy
+        self.profile = run.profile
         # The properties whose expressions are running, this one last.
         self.active = active
         # The evaluation time is the layer time AE lands on, seen from the
@@ -457,11 +463,25 @@ class EvalContext:
         self.layer_id = int(self.layer._ldta.layer_id)
         self.stream = stream_components(prop)
         self.sid = core.stream_id(self.stream)
-        self.rng = core.ExprRandom.seeded(self.layer_id, self.sid, self.time, 0.0)
+        self._rng: core.ExprRandom | None = None
         self.this_comp = HComp(self, self.comp)
         self.this_layer = HLayer(self, self.layer)
         self.this_prop = HProp(self, prop)
         self._globals = self._build_globals()
+
+    @property
+    def rng(self) -> core.ExprRandom:
+        if self._rng is None:
+            self._rng = core.ExprRandom.seeded(self.layer_id, self.sid, self.time, 0.0)
+        return self._rng
+
+    @rng.setter
+    def rng(self, value: core.ExprRandom) -> None:
+        self._rng = value
+
+    def scope_names(self) -> list[str]:
+        """The names the scope holds in every evaluation."""
+        return ["time", "value", *self._globals]
 
     # -- property values -------------------------------------------------
     def prop_value_at(
@@ -471,12 +491,15 @@ class EvalContext:
         # value before the expression (AE 2026, two expressions reading
         # each other).
         running = any(prop is p for p in self.active)
-        if allow_expression and prop.expression_enabled and not running:
+        evaluated = allow_expression and prop.expression_enabled and not running
+        key = (id(prop), t, tuple(id(p) for p in self.active) if evaluated else None)
+        memo = self.run.memo
+        if key in memo:
+            return memo[key][1]
+        if evaluated:
             if len(self.active) > 9:
                 raise ExprError("expression reference cycle")
-            value = _evaluate(
-                self.engine, prop, t, self.legacy, self.profile, None, self.active
-            )
+            value = _evaluate(self.run, prop, t, None, self.active)
             if isinstance(value, dict) and value.get("shape"):
                 # A path expression's result, back to a path value.
                 return HShape(
@@ -486,18 +509,23 @@ class EvalContext:
                     value["closed"],
                     mask_size(prop),
                 )
-            return value
-        return self.pre_value(prop, t)
+        else:
+            value = self.pre_value(prop, t)
+        # A host object keeps its identity per read. The entry holds the
+        # property, so no other object takes its id during the run.
+        if not isinstance(value, HostObject):
+            memo[key] = (prop, value)
+        return value
 
     def pre_value_at_tick(self, prop: Property, tu: int, ts: float) -> object:
         """`pre_value` at layer tick `tu`."""
         with _at_layer_tick(prop, tu, ts):
             return self.pre_value(prop, prop.keyframes[0].time)
 
-    def _keys(self, prop: Property) -> list:
+    def _keys(self, prop: Property) -> ae_keys.KeyList:
         keys = self._key_cache.get(id(prop))
         if keys is None:
-            keys = self._key_cache[id(prop)] = ae_keys.keys_of(prop)
+            keys = self._key_cache[id(prop)] = ae_keys.KeyList(prop.keyframes)
         return keys
 
     def raw_value_at_tick(self, prop: Property, tu: int, ts: float) -> list:
