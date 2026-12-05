@@ -1012,7 +1012,7 @@ class Layer(PropertyGroup):
 
         def current(match_name: str) -> Any:
             prop = cast("Property", transform[match_name])
-            return prop.value_at_time(time) if prop.keyframes else prop.value
+            return prop.value_at_time(time) if prop.keyframes else prop._own_value()
 
         # Decompose into AE transform components, keeping anchor fixed.
         anchor = cast("list[float]", current("ADBE Anchor Point"))
@@ -1047,7 +1047,7 @@ class Layer(PropertyGroup):
             prop = cast("Property", transform[match_name])
             if prop.keyframes:
                 return
-            if prop.value != new_value:
+            if prop._own_value() != new_value:
                 prop.value = new_value
 
         def remap_separated_keyframes(
@@ -1198,7 +1198,7 @@ class Layer(PropertyGroup):
                 )
             return
         rotated = compose_orientation(orientation, rotation_delta)
-        if orientation_prop.value != rotated:
+        if orientation_prop._own_value() != rotated:
             orientation_prop.value = rotated
 
     def set_parent_with_jump(self, new_parent: Layer | None) -> None:
@@ -1539,8 +1539,8 @@ class Layer(PropertyGroup):
             # verbatim, so there is nothing to carry over.
             if src_prop.keyframes or dst_prop.keyframes:
                 continue
-            value = src_prop.value
-            if value is None or value == dst_prop.value:
+            value = src_prop._own_value()
+            if value is None or value == dst_prop._own_value():
                 continue
             dst_prop.value = value
 

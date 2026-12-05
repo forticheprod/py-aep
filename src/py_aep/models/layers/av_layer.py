@@ -807,7 +807,7 @@ class AVLayer(Layer):
                 "source_rect_at_time does not model text animators"
             )
         path_options = cast("PropertyGroup", text["ADBE Text Path Options"])
-        if path_options["ADBE Text Path"].value:
+        if cast("Property", path_options["ADBE Text Path"])._own_value():
             raise NotImplementedError(
                 "source_rect_at_time does not model text on a path"
             )

@@ -218,7 +218,7 @@ def _set_transform_defaults(layer: Layer, ae_major: int) -> None:
                 # (e.g. Orientation parsed as 0.0 instead of [0,0,0]),
                 # coerce the default to match the actual value type.
                 if isinstance(default, list) and not isinstance(
-                    prop.value, (list, tuple)
+                    prop._own_value(), (list, tuple)
                 ):
                     default = default[0] if default else 0.0
                 prop.default_value = default
@@ -347,7 +347,7 @@ def _flatten_scale_z(scale_prop: Property) -> None:
             if isinstance(value, list) and len(value) >= 3:
                 kf.value = [value[0], value[1], 100.0]
         return
-    current = scale_prop.value
+    current = scale_prop._own_value()
     if isinstance(current, list) and len(current) >= 3:
         scale_prop.value = [current[0], current[1], 100.0]
 

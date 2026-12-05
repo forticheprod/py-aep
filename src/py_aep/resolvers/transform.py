@@ -419,7 +419,7 @@ def _prop_value(group: PropertyGroup, match_name: str, time: float | None) -> An
     else `value_at_time(time)`."""
     prop = cast("Property", group[match_name])
     if time is None:
-        return prop.value
+        return prop._own_value()
     return prop.value_at_time(time)
 
 

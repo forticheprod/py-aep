@@ -232,7 +232,7 @@ def resolve_can_set_expression(prop: Property) -> bool:
     # AE shows a stroke's miter limit only while it joins by miter.
     if mn == "ADBE Vector Stroke Miter Limit" and parent is not None:
         join = parent.property("ADBE Vector Stroke Line Join")
-        return join.value == _MITER_JOIN
+        return cast("Property", join)._own_value() == _MITER_JOIN
 
     return True
 
