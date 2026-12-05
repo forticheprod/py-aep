@@ -55,7 +55,8 @@ def evaluate(prop: Property, time: float) -> _ValueType:
             _unavailable_logged = True
             logger.warning(
                 "Expressions are not evaluated, as no Node 22.13 or later "
-                "starts. Put Node on PATH or name it in PY_AEP_NODE."
+                "starts. Install py-aep[expressions], put Node on PATH or "
+                "name it in PY_AEP_NODE."
             )
         return None
     layer = prop._containing_layer
