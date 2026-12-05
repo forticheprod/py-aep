@@ -59,8 +59,14 @@ jobs:
       uses: actions/setup-python@v7
       with:
         python-version: '3.7'
+    - name: Set up Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: '24'
     - name: Install dependencies
       run: pip install "pytest>=7.0,<8.0" "attrs>=20.1.0" "PyYAML>=5.1" "fonttools>=4.38,<4.39" "importlib_metadata" "typing_extensions>=3.7"
+    - name: Check expressions are evaluated
+      run: PYTHONPATH=src python -c "from py_aep import expressions; assert expressions.available()"
     - name: Test with pytest
       run: PYTHONPATH=src pytest -v --no-header -ra --tb=short --import-mode=importlib -o "addopts="
   pytest:
@@ -81,9 +87,50 @@ jobs:
       uses: actions/setup-python@v7
       with:
         python-version: '3.x'
+    - name: Set up Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: '24'
     - name: Install uv
       uses: astral-sh/setup-uv@v7
     - name: Install dependencies
       run: uv sync --extra dev
+    - name: Check expressions are evaluated
+      run: uv run python -c "from py_aep import expressions; assert expressions.available()"
     - name: Test with pytest
       run: uv run pytest -v --no-header --override-ini="addopts=-ra -n auto" --tb=short --import-mode=importlib
+  expressions:
+    needs: lfs
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-quality')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        name: lfs-objects
+    - name: Restore LFS objects
+      shell: bash
+      run: |
+        tar xf lfs-objects.tar
+        rm lfs-objects.tar
+        git lfs checkout
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.13'
+    - name: Set up Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: '24'
+    - name: Install uv
+      uses: astral-sh/setup-uv@v7
+    - name: Install dependencies
+      run: uv sync --extra dev
+    - name: Check expressions are evaluated
+      run: uv run python -c "from py_aep import expressions; assert expressions.available()"
+    - name: Test expressions with pytest
+      run: uv run pytest -v --no-header --override-ini="addopts=-ra -n auto" --tb=short --import-mode=importlib tests/unit/test_expression_keys.py tests/read_only/test_expression_engine.py tests/read_only/test_expression_values.py tests/roundtrip/test_expression_values.py tests/roundtrip/test_expression_truth.py
