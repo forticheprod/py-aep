@@ -538,6 +538,10 @@ class Property(PropertyBase):
     """Expressions can never be set on this parameter (from the pard
     definition header flag; set by _apply_param_def_metadata)."""
 
+    _displays_percent = False
+    """A fixed slider shown as a percentage of its valid range, which
+    expressions see as 0 to 100 (set by _apply_param_def_metadata)."""
+
     _default_value_source: Callable[[], Any] | None = None
     """A default that follows other state (a camera's Position follows its
     Zoom) reads from this callable instead of `_default_value`."""
@@ -3345,11 +3349,15 @@ class Property(PropertyBase):
             return self._stored_static_value()
         if self._arbs is not None:
             return self._keyed_curves_at(time)
+        return self._keyed_value_at(self._evaluated_layer_time(time))
 
+    def _keyed_value_at(self, layer_time: float) -> _ValueType:
+        """`_stored_value_at` of a keyed property at `layer_time`, in the
+        layer's own seconds."""
         kind = self._parallel_kind()
         has_motion_path = self._has_motion_path
         result = interpolate_keyframes(
-            self._evaluated_layer_time(time),
+            layer_time,
             self.keyframes,
             has_motion_path,
             self._inert_dimensions(),

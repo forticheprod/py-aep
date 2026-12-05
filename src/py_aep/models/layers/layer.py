@@ -622,6 +622,17 @@ class Layer(PropertyGroup):
         The same mapping as `(time - _time_origin) / _stretch_factor`,
         without the rounding of floats.
         """
+        factor, origin = self._exact_time_mapping()
+        return (time - origin) / factor
+
+    def _exact_comp_time(self, time: Fraction) -> Fraction:
+        """Composition time of a layer `time`, the inverse of
+        `_exact_layer_time`."""
+        factor, origin = self._exact_time_mapping()
+        return time * factor + origin
+
+    def _exact_time_mapping(self) -> tuple[Fraction, Fraction]:
+        """`(_stretch_factor, _time_origin)` from the stored ratios."""
         ldta = self._ldta
         factor = Fraction(1)
         if ldta.stretch_dividend and ldta.stretch_divisor:
@@ -629,7 +640,7 @@ class Layer(PropertyGroup):
         origin = Fraction(ldta.start_time_dividend, ldta.start_time_divisor)
         if factor < 0:
             origin += factor / 3000
-        return (time - origin) / factor
+        return factor, origin
 
     @property
     def in_point(self) -> float:

@@ -5104,7 +5104,7 @@ All values are `fixed 16.16` (value / 65536).
 | 0x88 | 4 | fixed 16.16 | Slider maximum. |
 | 0x8C | 4 | fixed 16.16 | Default. |
 | 0x90 | 2 | s2 | Decimal places shown (`precision`). |
-| 0x92 | 2 | u2 | Display flags (`PF_ValueDisplayFlags`). 0 on most sample parameters even where the UI shows percent or pixels; AE takes these flags from the plug-in when it loads the project. |
+| 0x92 | 2 | u2 | Display flags (`PF_ValueDisplayFlags`). Bit 0 (`PERCENT`) shows the value as a percentage of the valid range, as Drop Shadow's Opacity (valid range 0 to 255, 0 to 100 to expressions). It is set on 11,216 of the 108,364 fixed sliders in the samples and never on a parameter ExtendScript reports in other units. A value that is already a percentage, as Fractal Noise's Scale, leaves it 0. AE takes these flags from the plug-in when it loads the project. |
 
 #### Angle (type 3)
 

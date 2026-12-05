@@ -217,6 +217,18 @@ def _value_handles(
     return p1, p2
 
 
+def _eased_value(
+    v0: float, v1: float, out_side: _Side, in_side: _Side, dt: float, x: float
+) -> float:
+    """One dimension of a temporal segment `x` seconds in, on the cubic of
+    `_value_handles`."""
+    p1, p2 = _value_handles(out_side, in_side, v0, v1, dt)
+    if v0 == p1[1] == p2[1] == v1:
+        return v0
+    u = _t_on_axis([(0.0, v0), p1, p2, (dt, v1)], 0, x)
+    return _cubic_1d(v0, p1[1], p2[1], v1, u)
+
+
 def _lerp2(p: _Point2, q: _Point2, u: float) -> _Point2:
     return (p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u)
 
@@ -1561,7 +1573,16 @@ def _interpolate_color(
     influence-only curve measured earlier.
     """
     duration = t1 - t0
-    distance = color_distance(v0, v1)
+    handles = _color_handles(kf_left, kf_right, duration, color_distance(v0, v1))
+    progress = _get_bezier_easing(*handles).get((time - t0) / duration)
+    return [v0[d] + (v1[d] - v0[d]) * progress for d in range(len(v0))]
+
+
+def _color_handles(
+    kf_left: Keyframe, kf_right: Keyframe, duration: float, distance: float
+) -> tuple[float, float, float, float]:
+    """`(cx1, cy1, cx2, cy2)` of a colour segment's progress curve, over
+    `duration` seconds and `distance` along the colour line."""
     if kf_left.out_interpolation_type == KeyframeInterpolationType.LINEAR:
         cx1 = cy1 = _DEFAULT_INFLUENCE / 100.0
     else:
@@ -1575,8 +1596,7 @@ def _interpolate_color(
         reach = in_ease.influence / 100.0
         cx2 = 1.0 - reach
         cy2 = 1.0 - in_ease.speed * reach * duration / distance if distance else cx2
-    progress = _get_bezier_easing(cx1, cy1, cx2, cy2).get((time - t0) / duration)
-    return [v0[d] + (v1[d] - v0[d]) * progress for d in range(len(v0))]
+    return cx1, cy1, cx2, cy2
 
 
 def _interpolate_numeric(
@@ -1634,12 +1654,7 @@ def _interpolate_numeric(
         if in_eases:
             in_ease = in_eases[d] if d < len(in_eases) else in_eases[0]
             in_side = in_ease._stored(speed_factor)
-        p1, p2 = _value_handles(out_side, in_side, v0, v1, dt)
-        if v0 == p1[1] == p2[1] == v1:
-            result.append(v0)
-            continue
-        u = _t_on_axis([(0.0, v0), p1, p2, (dt, v1)], 0, x)
-        result.append(_cubic_1d(v0, p1[1], p2[1], v1, u))
+        result.append(_eased_value(v0, v1, out_side, in_side, dt, x))
 
     value: list[float] | float = result[0] if scalar else result
     if prop is None:
