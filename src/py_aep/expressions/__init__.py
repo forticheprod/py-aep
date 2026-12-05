@@ -39,6 +39,12 @@ def _engine() -> NodeEngine | None:
     return engine
 
 
+def profile_for(major: int) -> str:
+    """The `js/profiles.json` profile expressions of After Effects `major`
+    run in."""
+    return "js25" if major >= 25 else "js22"
+
+
 def evaluate(prop: Property, time: float) -> _ValueType:
     """`prop`'s value at comp `time` with its expression applied, `None`
     when it is not evaluated."""
@@ -55,7 +61,7 @@ def evaluate(prop: Property, time: float) -> _ValueType:
     layer = prop._containing_layer
     comp = layer.containing_comp
     where = f"{prop.name!r} of layer {layer.name!r} in comp {comp.name!r}"
-    profile = "js25" if get_ae_version_major(prop) >= 25 else "js22"
+    profile = profile_for(get_ae_version_major(prop))
     try:
         result = evaluate_property(
             engine, prop, time, comp._project.expression_engine, profile=profile

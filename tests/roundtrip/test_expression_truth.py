@@ -5,6 +5,7 @@ versions for their language, reported for each case: the value at each time,
 or that the expression failed. Only cases py_aep matches are kept, so a
 failure here is a regression. Cases whose result follows the machine (time
 zone, locale, installed fonts) are left out.
+`scripts/expressions/build_test_truth.py` builds the file.
 """
 
 from __future__ import annotations

@@ -1,0 +1,1 @@
+{"name": "fz", "n": 5, "values": [1, 2.5, -3], "nested": {"a": {"b": 7}}, "str": "hello"}
