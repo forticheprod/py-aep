@@ -23,6 +23,7 @@ from py_aep import parse as parse_aep
 from py_aep.binary.bin_utils import to_f4
 from py_aep.binary.chunk import Chunk, ListChunk, write_chunk
 from py_aep.binary.ldat_chunks import KfPosition
+from py_aep.binary.misc_chunks import ScalarPardChunk
 from py_aep.binary.mutations import (
     clone_chunk_tree,
     collect_layer_ref_tdpi_ids,
@@ -2092,6 +2093,37 @@ class TestBakedBuiltinEffects:
         effect = written.effects.properties[0]
         # A layer parameter holds ExtendScript's 1-based layer index.
         assert effect["Take Matte From Layer"].value == written.index + 1
+
+    def test_fixed_slider_keeps_display_flags(self, tmp_path: Path) -> None:
+        """A fresh Drop Shadow keeps the display flags After Effects 2026
+        writes. Opacity, 0 to 255, shows in percent, which expressions read
+        as 0 to 100, and Distance and Softness show one decimal."""
+        app = py_aep_new()
+        comp = app.project.root_folder.add_comp("c", 1920, 1080, 1.0, 10.0, 24.0)
+        layer = comp.add_solid([0.5, 0.5, 0.5], "fx", 1920, 1080)
+        layer.effects.add_property("ADBE Drop Shadow")
+        out = tmp_path / "out.aep"
+        app.project.save(out)
+
+        effect = parse_aep(out).project.compositions[0].layers[0].effects
+        shadow = effect.properties[0]
+        assert shadow["ADBE Drop Shadow-0002"]._displays_percent
+        assert not shadow["ADBE Drop Shadow-0004"]._displays_percent
+        part = find_by_list_type(
+            shadow._backing_list_chunk(effect._tdgp).chunks, "parT"
+        )
+        precisions = {}
+        current = None
+        for chunk in part.chunks:
+            if chunk.chunk_type == "tdmn":
+                current = chunk.value
+            elif isinstance(chunk, ScalarPardChunk):
+                precisions[current] = chunk._precision
+        assert precisions == {
+            "ADBE Drop Shadow-0002": 0,
+            "ADBE Drop Shadow-0004": 1,
+            "ADBE Drop Shadow-0005": 1,
+        }
 
     def test_display_name_resolves_like_after_effects(self) -> None:
         """A display name two effects share adds the one After Effects 2026
