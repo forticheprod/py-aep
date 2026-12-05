@@ -438,7 +438,7 @@ class _PropertyValueList(list):
         new = list(cast("list[Any]", prop._stored_static_value()))
         new[index] = item
         prop.value = new
-        super().__setitem__(slice(None), prop.value)  # ty: ignore[no-matching-overload]
+        super().__setitem__(slice(None), prop._own_value())  # ty: ignore[no-matching-overload]
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         # copy / deepcopy / pickle would rebuild the subclass by extending
@@ -1756,7 +1756,9 @@ class Property(PropertyBase):
             return None
         composed: list[float] = []
         for follower in followers:
-            component = follower.value if time is None else follower.value_at_time(time)
+            component = (
+                follower._own_value() if time is None else follower.value_at_time(time)
+            )
             if not isinstance(component, (int, float)):
                 return None
             composed.append(float(component))
@@ -1859,7 +1861,7 @@ class Property(PropertyBase):
         if self.match_name not in _TEXT_PATH_OPTIONS:
             return False
         path = cast("PropertyGroup", self.parent_property)["ADBE Text Path"]
-        return not cast("Property", path).value
+        return not cast("Property", path)._own_value()
 
     def _reject_pathless_text_write(self) -> None:
         """Refuse a value or a key on a text path option while the layer has
@@ -1905,6 +1907,9 @@ class Property(PropertyBase):
         value. If there are keyframes, returns the keyframed value at the
         current time. Otherwise, returns the static value. Read / Write.
 
+        The current time is the [time][CompItem.time] of the containing
+        composition.
+
         The type depends on `property_value_type`:
         `list[float]`, `float`, `int`, [Curves][], [Gradient][],
         [MarkerValue][], [Shape][], [TextDocument][], or `None`.
@@ -1928,7 +1933,8 @@ class Property(PropertyBase):
         position.value[1] += 10
         ```
         """
-        value = self._mask_inert_z(self._stored_static_value())
+        time = self._comp_time()
+        value = self._pre_expression_value(time)
         if isinstance(value, list):
             bound = _PropertyValueList(value)
             bound._prop = weakref.ref(self)
@@ -1948,6 +1954,20 @@ class Property(PropertyBase):
                 f"instead (get_separation_follower)"
             )
         self._set_own_value(value)
+
+    def _own_value(self) -> _ValueType:
+        """The stored value, a keyed property's at time 0, which py_aep's own
+        code reads."""
+        return cast("_ValueType", self._mask_inert_z(self._stored_static_value()))
+
+    def _comp_time(self) -> float:
+        """The [time][CompItem.time] of the containing composition."""
+        comp = self._owning_comp()
+        return comp.time if comp is not None else 0.0
+
+    def _pre_expression_value(self, time: float) -> _ValueType:
+        """The value at comp `time` before the expression."""
+        return cast("_ValueType", self._mask_inert_z(self._stored_value_at(time)))
 
     def _stored_static_value(self) -> _ValueType:
         """[value][Property.value] before a 2-D layer's Z is reported as 0."""
@@ -2015,7 +2035,7 @@ class Property(PropertyBase):
                 f"of {len(followers)} numbers"
             )
         for follower, component in zip(followers, value):
-            if follower.value != component:
+            if follower._own_value() != component:
                 follower.value = component
 
     def _unstored_mask_path(self) -> bool:
@@ -2049,7 +2069,9 @@ class Property(PropertyBase):
         kind = self._parallel_kind()
         if kind is not None:
             value = kind.coerce(value)
-        if self._unstored_mask_path() and _same_path(cast("Shape", value), self.value):
+        if self._unstored_mask_path() and _same_path(
+            cast("Shape", value), self._own_value()
+        ):
             # AE 2026 writes no path for a fresh mask set to the rectangle it
             # already reports (`maskPath.setValue(maskPath.value)` saves the
             # bare mask atom), so the default stays implicit here too.
@@ -2270,7 +2292,7 @@ class Property(PropertyBase):
         params = self.property_parameters
         if not params:
             return None
-        value = self.value
+        value = self._own_value()
         if not isinstance(value, (int, float)):
             return None
         # Dropdown values are 1-based indices into the menu strings.
@@ -2510,7 +2532,7 @@ class Property(PropertyBase):
         only on a 3D layer, matching AE (`transform_separated.aep` leaves it
         synthetic on a 2D one).
         """
-        components = cast("list[float]", self.value)
+        components = cast("list[float]", self._own_value())
         default = cast("list[float]", self.default_value)
         self._set_separated_flags(True)
         three_d = self._containing_layer.is_3d
@@ -2528,7 +2550,9 @@ class Property(PropertyBase):
         AE writes the composed value onto the leader and reverts the
         followers to their dead, unserialized state.
         """
-        composed = [float(cast("float", follower.value)) for follower in followers]
+        composed = [
+            float(cast("float", follower._own_value())) for follower in followers
+        ]
         self._set_separated_flags(False)
         self.value = composed
         for follower in followers:
@@ -3076,7 +3100,7 @@ class Property(PropertyBase):
                     return True
         # Source Text has no meaningful default - always modified when it
         # has a value (text is always user-authored).
-        if self.match_name == "ADBE Text Document" and self.value is not None:
+        if self.match_name == "ADBE Text Document" and self._own_value() is not None:
             return True
         # NO_VALUE (button/separator/group header) properties inside effects
         # are always reported as modified in ExtendScript, and so are stored
@@ -3110,14 +3134,14 @@ class Property(PropertyBase):
         if self.match_name in _ALWAYS_MODIFIED:
             return True
         if self.default_value is not None:
-            return not _values_equal(self.value, self.default_value)
+            return not _values_equal(self._own_value(), self.default_value)
         # Effect properties with no known default are considered modified
         # when they have a value - ExtendScript treats the absence of a
         # default as "always modified". LAYER_INDEX is excluded because
         # its binary default (0 = "None" layer) is not stored in pard;
         # layer references should report False when unset.
         if (
-            self.value is not None
+            self._own_value() is not None
             and self._is_in_effect()
             and self.property_value_type != PropertyValueType.LAYER_INDEX
         ):
@@ -3308,7 +3332,7 @@ class Property(PropertyBase):
             # NaN is not a number." Infinity IS accepted (it evaluates to the
             # last keyframe's value), so only NaN is rejected here.
             raise ValueError("time must be a number, got NaN")
-        return cast("_ValueType", self._mask_inert_z(self._stored_value_at(time)))
+        return self._pre_expression_value(time)
 
     def _stored_value_at(self, time: float) -> _ValueType:
         """[value_at_time][] before a 2-D layer's Z is reported as 0: what
@@ -5008,7 +5032,7 @@ class _EssentialOverrideProperty(Property):
     def is_modified(self) -> bool:
         src = self._override_source()
         if src is not None:
-            return not _values_equal(self.value, src.value)
+            return not _values_equal(self._own_value(), src._own_value())
         return super().is_modified
 
     @property

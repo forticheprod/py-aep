@@ -220,7 +220,7 @@ def _reset_to_default_values(group: PropertyGroup) -> None:
         child.remove_all_keys()
         child._clear_expression()
         default = child.default_value
-        if default is not None and not _values_equal(child.value, default):
+        if default is not None and not _values_equal(child._own_value(), default):
             # Use the parse-path writer, not the public `value` setter: an
             # enum/popup leaf's stored default can sit below its own pard min
             # (e.g. a no-selection 0 with min=1), which the validating setter
@@ -865,7 +865,7 @@ class PropertyGroup(PropertyBase):
         if font_file is None:
             # The .aep stores only the PostScript name; its prefix is the
             # variable font's family (FontObject.familyPrefix semantics).
-            text_doc = layer.text.source_text.value
+            text_doc = layer.text.source_text._own_value()
             ps_name: str = text_doc.font or ""
             family = ps_name.split("-", 1)[0]
             resolved = resolve_font_exact(family) if family else None
@@ -1172,7 +1172,7 @@ class PropertyGroup(PropertyBase):
             assert isinstance(param, Property)
             assert param.min_value is not None and param.max_value is not None
             width = min(max(comp.width, param.min_value), param.max_value)
-            if param.value != width:
+            if param._own_value() != width:
                 param.value = width
         return effect
 

@@ -137,7 +137,9 @@ class MaskPropertyGroup(PropertyGroup):
         path = cast("Property", self.property("ADBE Mask Shape"))
         shapes = cast(
             "list[Shape]",
-            [kf.value for kf in path.keyframes] if path.keyframes else [path.value],
+            [kf.value for kf in path.keyframes]
+            if path.keyframes
+            else [path._own_value()],
         )
         if value:
             # Measured on AE 2026: switching RotoBezier on gives each vertex

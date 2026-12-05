@@ -179,7 +179,7 @@ class ParaMeshField(Generic[T]):
     ) -> T:
         if obj is None:
             return self
-        value = obj._properties(self._property_name).value
+        value = obj._properties(self._property_name)._own_value()
         return cast(T, value)
 
     def __set__(
