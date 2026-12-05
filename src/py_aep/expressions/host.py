@@ -9,20 +9,12 @@ null, list for an array, MISSING for undefined) or host objects.
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import math
 import re
-import weakref
 from fractions import Fraction
 from typing import TYPE_CHECKING, cast
 
-from ..binary.misc_chunks import (
-    BooleanPardChunk,
-    EnumPardChunk,
-    IntegerPardChunk,
-    ScalarPardChunk,
-)
 from ..enums import (
     AutoKernType,
     BaselineDirection,
@@ -35,6 +27,7 @@ from ..enums import (
     LineOrientation,
     ParagraphDirection,
     ParagraphJustification,
+    PropertyControlType,
 )
 from ..enums.property import KeyframeInterpolationType as KIT
 from ..enums.property import PropertyValueType as PVT
@@ -44,7 +37,7 @@ from ..models.properties.property_group import PropertyGroup
 from ..models.properties.shape import _fixed_point
 from ..models.text.ranges import _parse_color
 from ..resolvers.interpolation import (
-    _DEFAULT_INFLUENCE,
+    _color_handles,
     _progress_easing,
     color_distance,
 )
@@ -64,10 +57,8 @@ from . import time_format as ae_time
 from .ops import ExprError
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Generator
+    from typing import Any, Callable
 
-    from ..binary.chunk import Chunk, ListChunk
-    from ..binary.property_chunks import TdmnChunk
     from ..models.items.composition import CompItem
     from ..models.items.footage import FootageItem
     from ..models.project import Project
@@ -121,18 +112,6 @@ def _frame_duration(comp: CompItem) -> float:
     cdta = comp._cdta
     units = cdta.time_scale_integer * 256 + cdta.time_scale_fractional
     return units / cdta.internal_timebase
-
-
-@contextlib.contextmanager
-def _at_layer_tick(prop: Property, tu: int, ts: float) -> Generator[None, None, None]:
-    """`prop` reads layer tick `tu` whatever the time it is asked for. Going
-    through a comp time would snap twice and can land a tick away on a
-    stretched layer."""
-    prop.__dict__["_evaluated_layer_time"] = lambda _time: tu / ts
-    try:
-        yield
-    finally:
-        del prop.__dict__["_evaluated_layer_time"]
 
 
 def _held_time(t: float) -> float:
@@ -258,63 +237,14 @@ def report_round_trip(prop: Property, value: list[float] | float) -> object:
 # slider displayed as a percentage maps its valid range onto 0-100 (Drop
 # Shadow's Opacity is 0-255 to ExtendScript and 0-100 to expressions), and
 # a result is clamped to the valid range on the way back (AE 2026).
-_PARAM_DEFS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-
-
-def param_def(prop: Property) -> Chunk | None:
-    """The `pard` of an effect parameter, else `None`."""
-    if prop in _PARAM_DEFS:
-        return _PARAM_DEFS[prop]
-    pard = None
-    effect = prop.parent_property
-    parade = effect.parent_property if effect is not None else None
-    if (
-        parade is not None
-        and cast("PropertyGroup", effect).is_effect
-        and parade._tdgp is not None
-    ):
-        sspc = cast("PropertyGroup", effect)._backing_list_chunk(parade._tdgp)
-        if sspc.list_type == "sspc":
-            pard = _pard_in(sspc, prop.match_name)
-        if pard is None:
-            # A layer may keep no definitions for an effect the project
-            # defines (a third-party effect in e209): the project's EfdG.
-            project = prop._containing_layer.containing_comp._project
-            for match, _name, entry in project._effect_definitions():
-                if match == cast("PropertyGroup", effect).match_name:
-                    pard = _pard_in(entry, prop.match_name)
-                    break
-    _PARAM_DEFS[prop] = pard
-    return pard
-
-
-def _pard_in(list_chunk: ListChunk, match_name: str) -> Chunk | None:
-    """The `pard` after `tdmn` `match_name` in a `parT` under `list_chunk`."""
-    stack = [list_chunk]
-    while stack:
-        node = stack.pop()
-        if getattr(node, "list_type", None) == "parT":
-            current = None
-            for chunk in node.chunks:
-                if chunk.chunk_type == "tdmn":
-                    current = cast("TdmnChunk", chunk).value
-                elif chunk.chunk_type == "pard" and current == match_name:
-                    return chunk
-            continue
-        stack.extend(c for c in getattr(node, "chunks", ()) if hasattr(c, "chunks"))
-    return None
-
-
-def _fixed_range(pard: Chunk | None) -> tuple[float, float, float | None] | None:
+def _fixed_range(prop: Property) -> tuple[float, float, float | None] | None:
     """`(min, max, percent scale)` of a fixed slider, the scale `None`
     unless the slider displays a percentage."""
-    if not isinstance(pard, ScalarPardChunk):
+    if prop._property_control_type != PropertyControlType.SCALAR:
         return None
-    vmin = pard.valid_min_raw / 65536.0
-    vmax = pard.valid_max_raw / 65536.0
-    tail = pard._trailing
-    percent = len(tail) >= 4 and bool(int.from_bytes(tail[2:4], "big") & 1)
-    return vmin, vmax, (100.0 / (vmax - vmin)) if percent else None
+    vmin = float(prop.min_value)
+    vmax = float(prop.max_value)
+    return vmin, vmax, (100.0 / (vmax - vmin)) if prop._displays_percent else None
 
 
 def nice_forward(prop: Property, value: object) -> object:
@@ -325,7 +255,7 @@ def nice_forward(prop: Property, value: object) -> object:
         and len(value) >= 2
     ):
         value = [value[1], value[0]] + value[2:]
-    rng = _fixed_range(param_def(prop))
+    rng = _fixed_range(prop)
     if rng is not None and rng[2] is not None and isinstance(value, (int, float)):
         return (value - rng[0]) * rng[2]
     return value
@@ -334,16 +264,17 @@ def nice_forward(prop: Property, value: object) -> object:
 def nice_reverse(prop: Property, value: object) -> object:
     """An expression result as the stream stores it. A checkbox, popup or
     integer slider rounds half up into its range (AE 2026, both engines)."""
-    pard = param_def(prop)
+    control = prop._property_control_type
     if isinstance(value, (int, float)):
-        if isinstance(pard, BooleanPardChunk):
+        if control == PropertyControlType.BOOLEAN:
             return float(min(1, max(0, math.floor(value + 0.5))))
-        if isinstance(pard, EnumPardChunk):
-            return float(min(pard.nb_options, max(1, math.floor(value + 0.5))))
-        if isinstance(pard, IntegerPardChunk):
+        if control == PropertyControlType.ENUM:
+            options = cast("int", prop.nb_options)
+            return float(min(options, max(1, math.floor(value + 0.5))))
+        if control == PropertyControlType.INTEGER:
             rounded = math.floor(value + 0.5)
-            return float(min(pard.valid_max, max(pard.valid_min, rounded)))
-    rng = _fixed_range(pard)
+            return float(min(prop.max_value, max(prop.min_value, rounded)))
+    rng = _fixed_range(prop)
     if rng is None or not isinstance(value, (int, float)):
         return value
     vmin, vmax, scale = rng
@@ -448,16 +379,10 @@ class EvalContext:
         if prop._time_stretch == 1.0 and prop._start_time_offset == 0.0:
             self.time = snap_round(time, self.tb)
         else:
-            # Exact arithmetic, as the layer time often lands on a half tick,
-            # where a float decides the rounding by its noise.
             base = int(prop._layer_timebase)
-            stretch = Fraction(prop._time_stretch)
-            offset = Fraction(prop._start_time_offset).limit_denominator(1000000)
-            snapped = Fraction(ae_time.snap_tick(time, base), base)
-            layer_ticks = math.floor(
-                (snapped - offset) / stretch * base + Fraction(1, 2)
-            )
-            self.time = float(Fraction(layer_ticks, base) * stretch + offset)
+            layer_ticks = round(prop._evaluated_layer_time(time) * base)
+            comp_time = self.layer._exact_comp_time(Fraction(layer_ticks, base))
+            self.time = float(comp_time)
         self._key_cache: dict = {}
         self.random_seed: float | None = None
         self.layer_id = int(self.layer._ldta.layer_id)
@@ -518,9 +443,10 @@ class EvalContext:
         return value
 
     def pre_value_at_tick(self, prop: Property, tu: int, ts: float) -> object:
-        """`pre_value` at layer tick `tu`."""
-        with _at_layer_tick(prop, tu, ts):
-            return self.pre_value(prop, prop.keyframes[0].time)
+        """`pre_value` at layer tick `tu` of a keyed stream. Going through a
+        comp time would snap twice and can land a tick away on a stretched
+        layer."""
+        return self._pre_value(prop, 0.0, (tu, ts))
 
     def _keys(self, prop: Property) -> ae_keys.KeyList:
         keys = self._key_cache.get(id(prop))
@@ -532,20 +458,28 @@ class EvalContext:
         """The stream's stored value at layer tick `tu`, as a list."""
         if ae_keys.supported(prop):
             return ae_keys.value_at_tick(self._keys(prop), ts, tu)
-        with _at_layer_tick(prop, tu, ts):
-            v = prop.value_at_time(prop.keyframes[0].time)
+        v = prop._mask_inert_z(prop._keyed_value_at(tu / ts))
         return list(v) if isinstance(v, list) else [v]
 
     def pre_value(self, prop: Property, t: float) -> object:
         """The stream's own (pre-expression) value, in expression units."""
+        return self._pre_value(prop, t, None)
+
+    def _pre_value(
+        self, prop: Property, t: float, tick: tuple[int, float] | None
+    ) -> object:
+        """`pre_value` at comp time `t`, or at layer tick `(tu, ts)`."""
         if ae_keys.supported(prop):
-            tu, ts = ae_keys.tick(prop, t)
+            tu, ts = ae_keys.tick(prop, t) if tick is None else tick
             raw = ae_keys.value_at_tick(self._keys(prop), ts, tu)
             scalar = not isinstance(prop.keyframes[0]._extract_raw_value(), list)
             value = prop._resolve_value(raw[0] if scalar else raw)
             value = prop._mask_inert_z(prop._clamp_to_range(value))
         else:
-            value = prop.value_at_time(t)
+            if tick is None:
+                value = prop.value_at_time(t)
+            else:
+                value = prop._mask_inert_z(prop._keyed_value_at(tick[0] / tick[1]))
             if prop.property_value_type == PVT.TEXT_DOCUMENT:
                 return cast("TextDocument", value).text
             if hasattr(value, "vertices"):
@@ -2356,14 +2290,7 @@ def _half_up(x: Fraction) -> int:
 
 def _comp_ticks(layer: Layer, u: int, base: int) -> Fraction:
     """Comp time of layer tick `u`, in ticks of `base`, exact."""
-    ldta = layer._ldta
-    factor = Fraction(1)
-    if ldta.stretch_dividend and ldta.stretch_divisor:
-        factor = Fraction(ldta.stretch_dividend, ldta.stretch_divisor)
-    origin = Fraction(ldta.start_time_dividend, ldta.start_time_divisor)
-    if factor < 0:
-        origin += factor / 3000
-    return (Fraction(u, base) * factor + origin) * base
+    return layer._exact_comp_time(Fraction(u, base)) * base
 
 
 def _loop_value(
@@ -3050,19 +2977,7 @@ class HProp(HostObject):
                 cast("list[float]", k1._stored_value),
             )
             rate = dist / seconds
-            if out_type == KIT.LINEAR:
-                cx1 = cy1 = _DEFAULT_INFLUENCE / 100.0
-            else:
-                ease = k0.out_temporal_ease[0]
-                cx1 = ease.influence / 100.0
-                cy1 = ease.speed * cx1 * seconds / dist if dist else cx1
-            if in_type == KIT.LINEAR:
-                cx2 = cy2 = 1.0 - _DEFAULT_INFLUENCE / 100.0
-            else:
-                ease = k1.in_temporal_ease[0]
-                reach = ease.influence / 100.0
-                cx2 = 1.0 - reach
-                cy2 = 1.0 - ease.speed * reach * seconds / dist if dist else cx2
+            cx1, cy1, cx2, cy2 = _color_handles(k0, k1, seconds, dist)
         else:
             out_ease = k0.out_temporal_ease
             in_ease = k1.in_temporal_ease
