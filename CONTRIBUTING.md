@@ -463,6 +463,32 @@ Located in `scripts/jsx/`, these scripts help generate test samples and validati
 
 **generate_model_samples.jsx**: Generate comprehensive test samples covering many attributes. Used by the test suite.
 
+#### Expression Probe
+
+Located in `scripts/expressions/`, these scripts take After Effects' expression results and check py_aep against them:
+
+- **expr_probe.jsx** builds a project with one layer of each kind, sets each probe expression on a property and records the value AE gives at each time. `samples/expressions/probe.aep` is the project it builds in AE 2026.
+- **run_probe.ps1** runs it headless, once per expression engine. `-Cases` runs a case list instead of the built-in cases.
+- **score.py** replays a run in py_aep and lists the cases that differ from AE. `--against` lists the cases where AE's result differs from another run.
+- **build_test_truth.py** turns the runs into `tests/data/expression_truth.json.gz`, which `tests/roundtrip/test_expression_truth.py` replays. The runs themselves are not in the repository.
+
+When a new After Effects version comes out, check it as below. The commands take AE 2027 as the example.
+
+1. Run the language cases in it.
+   ```powershell
+   pwsh scripts/expressions/run_probe.ps1 -AeVersion 2027 -Cases scripts/expressions/versions_cases.txt -OutDir <truth>/ae_truth_ver/ae2027
+   ```
+2. Score py_aep on the run and list what changed since the previous version.
+   ```powershell
+   uv run python scripts/expressions/score.py <truth>/ae_truth_ver/ae2027 --against <truth>/ae_truth_ver/ae2026
+   ```
+3. If AE changed, add a profile to `src/py_aep/expressions/js/profiles.json` with the language level and the built-ins it hides, and return it from `profile_for` in `src/py_aep/expressions/__init__.py`. Score again until py_aep scores as it does on the previous version.
+4. Add `ae_truth_ver/ae2027` to `SETS` in `build_test_truth.py`, rebuild the truth and run the expression tests.
+   ```powershell
+   uv run python scripts/expressions/build_test_truth.py <truth>
+   uv run pytest tests/roundtrip/test_expression_truth.py
+   ```
+
 ### Debugging Tips
 
 **Finding chunk types**: Use `aep-visualize` to see the parsed project structure.
