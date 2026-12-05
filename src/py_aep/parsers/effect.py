@@ -198,6 +198,8 @@ def _apply_param_def_metadata(
         prop._can_vary_over_time = can_vary
     if param_def.get("expressions_disabled"):
         prop._expressions_disabled = True
+    if param_def.get("displays_percent"):
+        prop._displays_percent = True
 
 
 def _point_fraction(raw: Any) -> list[float] | None:
@@ -648,6 +650,10 @@ def parse_effect(
     except ChunkNotFoundError:
         effect_tdsb = None
 
+    # AE names a built-in effect and its params after the installed plugin,
+    # whatever language the project was saved in. Measured on AE 2026 in
+    # English with a project saved by a French AE.
+    display, english = _builtin_names(group_match_name)
     effect_group = PropertyGroup(
         _tdmn=tdmn,
         _tdgp=tdgp_chunk,
@@ -657,6 +663,7 @@ def parse_effect(
         match_name=group_match_name,
         property_depth=property_depth,
         properties=[],
+        auto_name=display,
     )
     effect_group._is_effect = True
     # An effect group is a NAMED group in After Effects: its parameter list is
@@ -679,13 +686,6 @@ def parse_effect(
     effect_group._properties = properties
     for child in properties:
         child._parent_property = effect_group
-
-    # AE names a built-in effect and its params after the installed plugin,
-    # whatever language the project was saved in. Measured on AE 2026 in
-    # English with a project saved by a French AE.
-    display, english = _builtin_names(group_match_name)
-    if display is not None:
-        effect_group._auto_name = display
     for child in properties:
         if child.match_name == "ADBE Effect Built In Params":
             name = MATCH_NAME_TO_AUTO_NAME[child.match_name]
@@ -802,6 +802,8 @@ def _extract_scalar(body: Any, result: dict[str, Any]) -> None:
     result["max_value"] = _intify(body.valid_max)
     result["slider_min"] = body.slider_min
     result["slider_max"] = body.slider_max
+    if body.displays_percent:
+        result["displays_percent"] = True
 
 
 @_pard_extractor(PropertyControlType.SLIDER)

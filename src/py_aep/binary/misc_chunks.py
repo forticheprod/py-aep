@@ -692,8 +692,9 @@ class ScalarPardChunk(PardChunk):
     Body: `PF_Fixed` (16.16 fixed point, `raw / 65536`) value, 32s
     value_str, 32s value_desc, then PF_Fixed valid_min / valid_max
     (what ExtendScript reports as `minValue`/`maxValue`), PF_Fixed
-    slider_min / slider_max (the UI slider range) and PF_Fixed
-    default (the parameter's factory default value).
+    slider_min / slider_max (the UI slider range), PF_Fixed default (the
+    parameter's factory default value), then s2 precision and u2 display
+    flags.
     """
 
     _pad_pre: bytes = bytes_field(15, repr=False)
@@ -708,6 +709,16 @@ class ScalarPardChunk(PardChunk):
     slider_min_raw: int = s4_field()
     slider_max_raw: int = s4_field()
     default_raw: int | None = s4_field(optional=True, default=None)
+    _precision: int | None = u2_field(optional=True, default=None, repr=False)
+    display_flags: int | None = u2_field(optional=True, default=None)
+    """SDK `PF_ValueDisplayFlags`. Bit 0 (PERCENT) shows the value as a
+    percentage of the valid range, as Drop Shadow's Opacity (0 to 255)."""
+
+    @property
+    def displays_percent(self) -> bool:
+        """SDK `PF_ValueDisplayFlag_PERCENT` (bit 0)."""
+        flags = self.display_flags
+        return flags is not None and bool(flags & 0x01)
 
     @property
     def last_value(self) -> float:
@@ -847,7 +858,7 @@ class SliderPardChunk(PardChunk):
     _precision: int | None = u2_field(optional=True, default=None, repr=False)
     display_flags: int | None = u2_field(optional=True, default=None)
     """SDK `PF_ValueDisplayFlags`: bit 0 (PERCENT) is the only flag AE
-    writes reliably for float sliders (fixed-point sliders leave it 0)."""
+    writes reliably for float sliders."""
 
     @property
     def displays_percent(self) -> bool:
