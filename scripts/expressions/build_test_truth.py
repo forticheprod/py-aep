@@ -84,9 +84,8 @@ def select(cases: list[dict], cut: str | None) -> list[dict]:
             continue
         if cut == "times" and len(case["times"]) > 3:
             keep = [0, len(case["times"]) // 2, len(case["times"]) - 1]
-            for field in ("times", "post", "pre"):
-                if field in case:
-                    case[field] = [case[field][i] for i in keep]
+            for field in ("times", "post"):
+                case[field] = [case[field][i] for i in keep]
         if cut == "members":
             member = re.sub(r"_\d+$", "", case["name"])
             if per_member.get(member, 0) >= PER_MEMBER:

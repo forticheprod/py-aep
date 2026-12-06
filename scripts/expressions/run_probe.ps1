@@ -53,6 +53,6 @@ foreach ($engine in $Engines) {
     Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Get-CimInstance Win32_Process -Filter "Name like 'AfterFX%'" | Where-Object { $before -notcontains $_.ProcessId -and $_.CommandLine -like "*expr_probe.jsx*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     # A launch a few seconds after AE was stopped often never runs its script.
-    Start-Sleep 180
+    if ($engine -ne $Engines[-1]) { Start-Sleep 180 }
 }
 Write-Output "=== all done"

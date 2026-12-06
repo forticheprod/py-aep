@@ -94,17 +94,24 @@ function send(msg) {
   while (off < data.length) off += fs.writeSync(1, data, off, data.length - off);
 }
 
+// Evaluations running, a nested one inside the outermost one's backstop.
+var depth = 0;
+
 function handle(m) {
   if (m.op === 'eval') {
     var realm = realms[m.profile];
     realm.__args = m;
+    var options = depth === 0 ? { timeout: BACKSTOP } : undefined;
+    depth++;
     try {
-      send({ op: 'result', value: run.runInContext(realm, { timeout: BACKSTOP }) });
+      send({ op: 'result', value: run.runInContext(realm, options) });
     } catch (e) {
       // An empty name is an AE error worded without a type.
       var name = e && typeof e.name === 'string' ? e.name : 'Error';
       var message = e && e.message !== undefined ? e.message : String(e);
       send({ op: 'error', name: name, message: String(message) });
+    } finally {
+      depth--;
     }
   } else if (m.op === 'realm') {
     realms[m.name] = makeRealm(m);

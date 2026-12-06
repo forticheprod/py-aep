@@ -10,6 +10,7 @@ null, list for an array, MISSING for undefined) or host objects.
 from __future__ import annotations
 
 import functools
+import inspect
 import math
 import re
 from fractions import Fraction
@@ -34,14 +35,14 @@ from ..enums.property import PropertyValueType as PVT
 from ..models.layers.layer import Layer
 from ..models.properties.property import _PERCENT_MATCH_NAMES, Property
 from ..models.properties.property_group import PropertyGroup
-from ..models.properties.shape import _fixed_point
+from ..models.properties.shape import _fixed_point, _tangents
 from ..models.text.ranges import _parse_color
 from ..resolvers.interpolation import (
     _color_handles,
     _progress_easing,
     color_distance,
 )
-from ..resolvers.roto_bezier import _f4, to_absolute
+from ..resolvers.roto_bezier import _f4
 from ..resolvers.transform import (
     _RIG_TYPES,
     Mat4,
@@ -54,9 +55,10 @@ from . import color as ae_color
 from . import core, ops
 from . import keys as ae_keys
 from . import time_format as ae_time
-from .ops import ExprError
+from .ops import BadArgumentError, ExprError, MethodArgsError, UnsupportedError
 
 if TYPE_CHECKING:
+    from types import FunctionType
     from typing import Any, Callable
 
     from ..models.items.composition import CompItem
@@ -71,16 +73,144 @@ if TYPE_CHECKING:
 MISSING = ops.MISSING
 ABSENT = object()  # an argument the call left out, unlike an explicit undefined
 
+# Expressions evaluating one another. AE goes deeper (40 measured on AE 2026),
+# but each level costs about 11 Python frames, and 64 stay well under the
+# default recursion limit.
+_MAX_DEPTH = 64
+
+
+# The name AE gives a function in its messages, where it is not its own.
+_AE_NAMES = {"toCompVec": "toComp_vec"}
+
+# The argument counts AE checks and its message, by function name, `None`
+# for no limit. Measured on AE 2026 for each name but essentialProperty,
+# which takes effect's wording. A few take more than their message says.
+_ARITY: dict[str, tuple[int, int | None, str]] = {
+    "clamp": (3, 3, "clamp needs 3 arguments"),
+    "layer": (1, 2, "layer() requires 1 or 2 arguments"),
+    "layerByComment": (1, 1, "Unexpected arguments in layerByComment"),
+    "param": (1, 1, "param needs exactly 1 argument"),
+    "wiggle": (2, 5, "wiggle() needs between 2 and 5 arguments"),
+    "temporalWiggle": (2, 5, "temporalWiggle() needs between 2 and 5 arguments"),
+    "smooth": (0, 4, "smooth needs between 0 and 3 arguments"),
+    "random": (0, 3, "random() needs 0, 1 or 2 arguments"),
+    "gaussRandom": (0, 3, "gaussRandom() needs 0, 1 or 2 arguments"),
+    "posterizeTime": (0, None, ""),
+    "length": (1, 2, "length() needs one or two arguments"),
+    "seedRandom": (1, 2, "seedRandom() needs between 1 and 2 arguments"),
+    "framesToTime": (1, 2, "framesToTime() needs between 1 and 2 arguments"),
+    "timeToFrames": (0, 3, "timeToFrames() needs between 0 and 3 arguments"),
+    "timeToTimecode": (0, 3, "timeToTimecode() needs between 0 and 3 arguments"),
+    "timeToNTSCTimecode": (0, 3, "timeToNTSCTimecode needs between 0 and 3 arguments"),
+    "timeToFeetAndFrames": (
+        0,
+        4,
+        "timeToFeetAndFrames needs between 0 and 4 arguments",
+    ),
+    "timeToCurrentFormat": (
+        0,
+        4,
+        "timeToCurrentFormat() needs between 0 and 4 arguments",
+    ),
+    "lookAt": (2, 2, "lookAt needs 2 arguments"),
+    "sourceRectAtTime": (0, 2, "sourceRectAtTime() needs between 0 and 2 arguments"),
+    "sourceTime": (0, 1, "sourceTime() needs between 0 and 1 arguments"),
+}
+for _name in ("add", "sub", "mul", "div", "dot", "cross"):
+    _ARITY[_name] = (2, 2, f"{_name}() needs exactly two arguments")
+for _name in (
+    "degreesToRadians",
+    "radiansToDegrees",
+    "hexToRgb",
+    "rgbToHsl",
+    "hslToRgb",
+    "key",
+    "nearestKey",
+    "noise",
+):
+    _ARITY[_name] = (1, 1, f"{_name}() needs exactly 1 argument")
+for _name in (
+    "valueAtTime",
+    "velocityAtTime",
+    "speedAtTime",
+    "comp",
+    "footage",
+    "effect",
+    "mask",
+    "essentialProperty",
+    "normalize",
+):
+    _ARITY[_name] = (1, 1, f"{_name}() needs exactly one argument")
+for _name in (
+    "toComp",
+    "fromComp",
+    "toCompVec",
+    "fromCompVec",
+    "fromCompToSurface",
+    "toWorld",
+    "fromWorld",
+    "toWorldVec",
+    "fromWorldVec",
+):
+    _ARITY[_name] = (1, 2, f"{_AE_NAMES.get(_name, _name)} needs 1 or 2 arguments")
+
+
+def _arg_range(fn: Callable[..., object]) -> tuple[int, int | None]:
+    """The fewest and most positional arguments `fn` takes, `None` for no
+    limit."""
+    func = cast("FunctionType", getattr(fn, "__func__", fn))
+    code = func.__code__
+    total = code.co_argcount - (1 if hasattr(fn, "__self__") else 0)
+    fewest = total - len(func.__defaults__ or ())
+    if code.co_flags & inspect.CO_VARARGS:
+        return fewest, None
+    return fewest, total
+
 
 class HostFn:
-    def __init__(self, fn: Callable[..., object]) -> None:
+    """A host function. `name` is the member or global it was read as, which
+    the bridge sets."""
+
+    legacy_class = "Function"
+
+    def __init__(self, fn: Callable[..., object], is_global: bool = False) -> None:
         self.fn = fn
+        self.name = ""
+        # A global of the expression scope, rather than an object's method.
+        self.is_global = is_global
+
+    def member(self, name: str, legacy: bool) -> object:
+        """A host function's own length and name (AE 2026). The legacy engine
+        reads its length as an internal code, left out here."""
+        if name == "length":
+            return 0.0
+        if name == "name":
+            if legacy:
+                return self.name if self.is_global else MISSING
+            return "bound " if self.is_global else ""
+        return MISSING
 
     def call(self, args: list) -> object:
-        return self.fn(*args)
+        reads, takes = _arg_range(self.fn)
+        spec = _ARITY.get(self.name)
+        if spec is not None:
+            fewest, most, message = spec
+        else:
+            fewest, most = reads, takes
+            name = self.name or "function"
+            message = f"{name}() needs between {fewest} and {most} arguments"
+            if most is None:
+                message = f"{name}() needs at least {fewest} arguments"
+        if len(args) < fewest or (most is not None and len(args) > most):
+            raise MethodArgsError(message)
+        # Arguments past the ones the function reads are ignored (AE 2026).
+        return self.fn(*(args if takes is None else args[:takes]))
 
-    def text(self) -> str:
-        raise ExprError("result is not a string")
+    def source(self, legacy: bool) -> str:
+        """How the function prints (AE 2026)."""
+        if legacy:
+            return f"\rfunction {self.name}() {{\r    [native code]\r}}\r"
+        return "function () { [native code] }"
 
 
 class HostObject:
@@ -181,17 +311,23 @@ def finish_result(
     if hasattr(pre_value, "vertices"):
         result = ops._unwrap(result)
         if not isinstance(result, HShape):
-            raise ExprError("result is not a path")
+            # A host object is named by its class. The legacy engine also
+            # names an array, and anything else by its text (AE 2026).
+            kind = getattr(result, "legacy_class", "")
+            if legacy and not kind:
+                kind = "Array" if isinstance(result, list) else ops.js_str(result)
+            raise ExprError(f"Object of type {kind} found where a Property is needed")
         return result.recentred(mask_size(prop)).as_dict()
     pre = plain(pre_value)
     dims = live_dims(prop, pre)
     # A point takes two or three values, a colour exactly four (AE 2026).
+    value = ops._unwrap(result)
     if (
-        isinstance(result, list)
+        isinstance(value, list)
         and isinstance(pre, list)
-        and len(result) > max(len(pre), 3)
+        and len(value) > max(len(pre), 3)
     ):
-        raise ExprError("array result longer than the property")
+        raise ExprError(ops.dimension_msg(dims, len(value)))
     coerced = nice_reverse(prop, ops.coerce_result(result, dims, legacy))
     if isinstance(pre, list):
         out = list(pre)
@@ -205,6 +341,19 @@ def finish_result(
     else:
         clamped = prop._clamp_to_range(coerced)
     return report_round_trip(prop, clamped)
+
+
+def _path_value(value: object, prop: Property) -> object:
+    """`value`, a path expression's result made a path value again."""
+    if isinstance(value, dict) and value.get("shape"):
+        return HShape(
+            value["vertices"],
+            value["inTangents"],
+            value["outTangents"],
+            value["closed"],
+            mask_size(prop),
+        )
+    return value
 
 
 def mask_size(prop: Property) -> tuple[float, float] | None:
@@ -261,9 +410,27 @@ def nice_forward(prop: Property, value: object) -> object:
     return value
 
 
+def expression_units(prop: Property, value: object) -> object:
+    """A stream value, stored or reported, as an expression reads it."""
+    value = plain(value)
+    if prop.match_name == "ADBE Camera Zoom" and isinstance(value, float):
+        value = ae_zoom(value, prop._containing_layer.containing_comp)
+    # A 2-D layer's Position, Anchor Point and Scale have two components.
+    if isinstance(value, list):
+        value = value[: live_dims(prop, value)]
+    return nice_forward(prop, value)
+
+
 def nice_reverse(prop: Property, value: object) -> object:
     """An expression result as the stream stores it. A checkbox, popup or
     integer slider rounds half up into its range (AE 2026, both engines)."""
+    if (
+        prop.match_name == "ADBE Audio Levels"
+        and isinstance(value, list)
+        and len(value) >= 2
+    ):
+        # The channels `nice_forward` swapped.
+        return [value[1], value[0]] + value[2:]
     control = prop._property_control_type
     if isinstance(value, (int, float)):
         if control == PropertyControlType.BOOLEAN:
@@ -306,9 +473,10 @@ def _evaluate(
     properties whose expressions are already running."""
     legacy = run.legacy
     text = prop.expression if expr is None else expr
+    if not text:
+        # No expression, the property's own value. A blank one is an error.
+        text = "value"
     ctx = EvalContext(prop, time, run, active + (prop,))
-    if not text.strip():
-        return ctx.pre_value(prop, ctx.time)
     raw = run.engine.evaluate(text, ctx)
     if prop.property_value_type == PVT.TEXT_DOCUMENT:
         if isinstance(raw, HStyle):
@@ -347,9 +515,14 @@ class Run:
         self.engine = engine
         self.legacy = legacy
         self.profile = profile
-        # Property values by property id, time and, for an evaluated value,
-        # the expressions running around it.
+        # Values before the expression by property id and time, and
+        # evaluated values with the expressions they read.
         self.memo: dict = {}
+        # The ids of the expression properties each running evaluation has
+        # read, innermost last.
+        self.reads: list[set] = []
+        # The property ids and times whose expression failed.
+        self.failed: set = set()
 
 
 class EvalContext:
@@ -367,8 +540,6 @@ class EvalContext:
         self.comp = self.layer.containing_comp
         self.tb = int(self.comp._cdta.internal_timebase)
         self.run = run
-        # The JavaScript engine, which a property read evaluates again with.
-        self.engine = run.engine
         self.legacy = run.legacy
         self.profile = run.profile
         # The properties whose expressions are running, this one last.
@@ -376,6 +547,7 @@ class EvalContext:
         # The evaluation time is the layer time AE lands on, seen from the
         # comp, snapped at the layer's own timebase, twice (AE 2026, a
         # 200 % and a -100 % layer).
+        time = _held_time(time)
         if prop._time_stretch == 1.0 and prop._start_time_offset == 0.0:
             self.time = snap_round(time, self.tb)
         else:
@@ -386,8 +558,7 @@ class EvalContext:
         self._key_cache: dict = {}
         self.random_seed: float | None = None
         self.layer_id = int(self.layer._ldta.layer_id)
-        self.stream = stream_components(prop)
-        self.sid = core.stream_id(self.stream)
+        self.sid = core.stream_id(stream_components(prop))
         self._rng: core.ExprRandom | None = None
         self.this_comp = HComp(self, self.comp)
         self.this_layer = HLayer(self, self.layer)
@@ -400,10 +571,6 @@ class EvalContext:
             self._rng = core.ExprRandom.seeded(self.layer_id, self.sid, self.time, 0.0)
         return self._rng
 
-    @rng.setter
-    def rng(self, value: core.ExprRandom) -> None:
-        self._rng = value
-
     def scope_names(self) -> list[str]:
         """The names the scope holds in every evaluation."""
         return ["time", "value", *self._globals]
@@ -412,35 +579,53 @@ class EvalContext:
     def prop_value_at(
         self, prop: Property, t: float, allow_expression: bool = True
     ) -> object:
+        memo = self.run.memo
+        reads = self.run.reads
+        expression = allow_expression and prop.expression_enabled
+        if expression and reads:
+            reads[-1].add(id(prop))
         # A property whose expression is already running reads as its
         # value before the expression (AE 2026, two expressions reading
         # each other).
-        running = any(prop is p for p in self.active)
-        evaluated = allow_expression and prop.expression_enabled and not running
-        key = (id(prop), t, tuple(id(p) for p in self.active) if evaluated else None)
-        memo = self.run.memo
-        if key in memo:
-            return memo[key][1]
-        if evaluated:
-            if len(self.active) > 9:
-                raise ExprError("expression reference cycle")
-            value = _evaluate(self.run, prop, t, None, self.active)
-            if isinstance(value, dict) and value.get("shape"):
-                # A path expression's result, back to a path value.
-                return HShape(
-                    value["vertices"],
-                    value["inTangents"],
-                    value["outTangents"],
-                    value["closed"],
-                    mask_size(prop),
-                )
-        else:
+        if not expression or any(prop is p for p in self.active):
+            key = (id(prop), t)
+            if key in memo:
+                return memo[key][1]
             value = self.pre_value(prop, t)
-        # A host object keeps its identity per read. The entry holds the
-        # property, so no other object takes its id during the run.
+            # A host object keeps its identity per read. The entry holds the
+            # property, so no other object takes its id during the run.
+            if not isinstance(value, HostObject):
+                memo[key] = (prop, value)
+            return value
+        # An evaluated value holds while the expressions it read that are
+        # running are the same ones.
+        active = {id(p) for p in self.active}
+        entries = memo.setdefault((id(prop), t, "evaluated"), [])
+        for read, running, value in entries:
+            if read & active == running:
+                if reads:
+                    reads[-1] |= read
+                return _path_value(value, prop)
+        if len(self.active) >= _MAX_DEPTH:
+            raise UnsupportedError("expression reference chain too deep")
+        reads.append(set())
+        try:
+            result = _evaluate(self.run, prop, t, None, self.active)
+            value = expression_units(prop, result)
+        except UnsupportedError:
+            raise
+        except ExprError:
+            # A failing expression reads as its value before the expression,
+            # and its reader goes on (AE 2026).
+            value = self.pre_value(prop, t)
+            self.run.failed.add((id(prop), t))
+        finally:
+            read = frozenset(reads.pop())
+        if reads:
+            reads[-1] |= read
         if not isinstance(value, HostObject):
-            memo[key] = (prop, value)
-        return value
+            entries.append((read, read & active, value))
+        return _path_value(value, prop)
 
     def pre_value_at_tick(self, prop: Property, tu: int, ts: float) -> object:
         """`pre_value` at layer tick `tu` of a keyed stream. Going through a
@@ -484,13 +669,7 @@ class EvalContext:
                 return cast("TextDocument", value).text
             if hasattr(value, "vertices"):
                 return HShape.from_shape(cast("Shape", value), mask_size(prop))
-        value = plain(value)
-        if prop.match_name == "ADBE Camera Zoom" and isinstance(value, float):
-            value = ae_zoom(value, prop._containing_layer.containing_comp)
-        # A 2-D layer's Position, Anchor Point and Scale have two components.
-        if isinstance(value, list):
-            value = value[: live_dims(prop, value)]
-        return nice_forward(prop, value)
+        return expression_units(prop, value)
 
     def velocity(self, prop: Property, t: float) -> tuple[list, float | None]:
         """AE's `(velocity, speed)` of `prop` at comp time `t`, in expression
@@ -499,14 +678,11 @@ class EvalContext:
         The stream being evaluated differentiates its own (pre-expression)
         values across one tick, another expression-driven stream its
         evaluated values, and a plain stream is differentiated analytically."""
-        if not prop.keyframes and not prop.expression_enabled:
-            v = prop._own_value()
-            return [0.0] * live_dims(prop, plain(v)), None
         speed = None
-        if prop is self.prop:
+        if prop is self.prop and prop.keyframes:
             tu, ts = ae_keys.tick(prop, t)
             return self.velocity_at_tick(prop, tu, ts), None
-        if prop.expression_enabled:
+        if prop.expression_enabled and prop is not self.prop:
             ts = float(self.tb)
             tu = ae_time.snap_tick(t, ts)
 
@@ -515,15 +691,19 @@ class EvalContext:
                 return list(v) if isinstance(v, list) else [v]
 
             vel = ae_keys.forward_difference(evaluated, tu, ts)
-        elif prop._has_motion_path:
+            if (id(prop), tu / ts) not in self.run.failed:
+                # Evaluated values are in expression units already.
+                return vel, None
+            # Where the expression fails, the stream's own velocity (AE 2026).
+        if prop._has_motion_path and prop.keyframes:
             vel, speed = ae_keys.spatial_velocity(prop, t)
-        elif ae_keys.supported(prop):
+        elif ae_keys.supported(prop) and prop.keyframes:
             tu, ts = ae_keys.tick(prop, t)
             raw = ae_keys.velocity_at_tick(self._keys(prop), ts, tu)
             vel = [x * prop._speed_factor for x in raw]
         else:
-            v = prop._own_value()
-            return [0.0] * (len(v) if isinstance(v, list) else 1), None
+            # An unkeyed stream stands still.
+            return [0.0] * live_dims(prop, plain(prop._own_value())), None
         # Two components on a 2-D layer, like the value.
         vel = vel[: live_dims(prop, vel)]
         return [nice_forward(prop, x) for x in vel], speed
@@ -570,7 +750,8 @@ class EvalContext:
 
     # -- globals ----------------------------------------------------------
     def _build_globals(self) -> dict:
-        fn = HostFn
+        fn = functools.partial(HostFn, is_global=True)
+
         return {
             "thisComp": self.this_comp,
             "thisLayer": self.this_layer,
@@ -581,7 +762,7 @@ class EvalContext:
             "mul": fn(lambda a, b: ops.v_mul(self._val(a), self._val(b))),
             "div": fn(lambda a, b: ops.v_div(self._val(a), self._val(b))),
             "dot": fn(lambda a, b: ops.v_dot(self._val(a), self._val(b))),
-            "cross": fn(lambda a, b: ops.v_cross(self._val(a), self._val(b))),
+            "cross": fn(self._cross),
             "length": fn(self._length),
             "normalize": fn(self._normalize),
             "clamp": fn(
@@ -629,16 +810,32 @@ class EvalContext:
                 return HComp(self, comp)
         raise ExprError(f"comp {name!r} not found")
 
-    def _footage(self, name: object = MISSING) -> HSource:
-        """A footage item by name, any argument read as a string."""
-        key = "undefined" if name is MISSING else ops.js_str(name)
+    def _footage(self, name: object) -> HSource:
+        """A footage item by name, any argument read as a string, `null` and
+        `undefined` as an empty one on the JavaScript engine (AE 2026)."""
+        if not self.legacy and (name is MISSING or name is None):
+            key = ""
+        elif name is MISSING:
+            key = "undefined"
+        else:
+            key = ops.js_str(name)
         for item in self.comp._project.footages:
             if item.name == key:
                 return HSource(self, item)
-        raise _bad_argument(self, f"couldn’t find footage named ‘{key}’")
+        raise BadArgumentError(f"couldn’t find footage named ‘{key}’")
 
     def _val(self, v: object) -> float | list[float]:
         return ops.arg_value(v, self.legacy)
+
+    def _cross(self, a: object, b: object) -> list[float]:
+        x = self._val(a)
+        y = self._val(b)
+        # The legacy engine words a bad first and a bad second vector apart.
+        if not ops.is_vec23(x):
+            raise BadArgumentError("argument to cross() must be either 2d or 3d")
+        if not ops.is_vec23(y):
+            raise MethodArgsError("argument to cross() must be either 2d or 3d")
+        return ops.v_cross(x, y)
 
     def _length(self, a: object, b: object = ABSENT) -> float:
         return ops.v_length(self._val(a), None if b is ABSENT else self._val(b))
@@ -647,15 +844,13 @@ class EvalContext:
         """A zero vector gives NaN, except an array on the legacy engine."""
         v = self._val(a)
         if self.legacy and isinstance(v, list) and ops.v_length(v) == 0.0:
-            raise ExprError("invalid numeric result (divide by zero?)")
+            raise ExprError(ops.LEGACY_NUMERIC_MSG)
         return ops.v_normalize(v)
 
-    def _noise(self, *args: object) -> float:
-        if len(args) != 1:
-            raise _bad_method_args(self, "noise() needs exactly 1 argument")
-        x = self._val(args[0])
+    def _noise(self, value: object) -> float:
+        x = self._val(value)
         if isinstance(x, list) and len(x) > 3:
-            raise ExprError("noise() takes 1 to 3 coordinates")
+            raise MethodArgsError("argument to noise() must be of dimension 1, 2, or 3")
         return core.noise(x)
 
     def _interp(
@@ -671,7 +866,7 @@ class EvalContext:
             tmax = ops.arg_num(args[2], self.legacy, 3, name)
             v1, v2 = args[3], args[4]
         else:
-            raise ExprError("linear/ease take 3 or 5 arguments")
+            raise MethodArgsError(f"{name}() needs 3 or 5 arguments")
         a = self._val(v1)
         b = self._val(v2)
         out = core.interpolate(
@@ -705,7 +900,7 @@ class EvalContext:
             return 1.0 / _frame_duration(self.comp)
         f = ops.arg_num(fps, self.legacy, 2, fn.replace("()", ""))
         if not 0.0 < f < 1000.0:
-            raise ExprError(
+            raise MethodArgsError(
                 f"fps argument to {fn} must be between 0 and 1000 exclusive"
             )
         return f
@@ -732,7 +927,7 @@ class EvalContext:
         if base is not ABSENT:
             b = int(ops.arg_num(base, self.legacy, 2, "timeToTimecode"))
         if not 1 <= b <= 999:
-            raise ExprError(
+            raise MethodArgsError(
                 "timecodeBase argument to timeToTimecode() must be between 1 and "
                 "999 inclusive"
             )
@@ -789,27 +984,29 @@ class EvalContext:
     def _look_at(self, origin: object, target: object) -> list:
         """The Orientation that aims a layer at `target` from `origin`,
         angles not wrapped (AE 2026)."""
-        a = ops.vec3(self._val(origin), "lookAt")
-        b = ops.vec3(self._val(target), "lookAt")
-        m = _look_at_rotation(a, b)
+        points = []
+        # Each argument is a vector before any is read (AE 2026).
+        for i, arg in enumerate((origin, target)):
+            if not ops.is_vec23(ops._unwrap(arg)):
+                raise MethodArgsError(
+                    f"argument {i + 1} to lookAt must be a vector of length 2 or 3"
+                )
+            points.append(ops.vec3(cast("list[float]", self._val(arg))))
+        m = _look_at_rotation(points[0], points[1])
         angles = _euler_xyz(
             m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][2]
         )
         return list(angles)
 
-    def _frames_to_time(self, frames: object = ABSENT, fps: object = ABSENT) -> float:
-        if frames is ABSENT:
-            raise ExprError("framesToTime() needs between 1 and 2 arguments")
+    def _frames_to_time(self, frames: object, fps: object = ABSENT) -> float:
         n = ops.arg_num(frames, self.legacy, 1, "framesToTime")
         return n / self._fps(fps, "framesToTime()")
 
-    def _seed_random(self, seed: object = ABSENT, timeless: object = ABSENT) -> object:
-        if seed is ABSENT:
-            raise ExprError("seedRandom() needs between 1 and 2 arguments")
+    def _seed_random(self, seed: object, timeless: object = ABSENT) -> object:
         s = ops.arg_num(seed, self.legacy, 1, "seedRandom")
         timeless_flag = self._flag(timeless, 2, "seedRandom")
         self.random_seed = s
-        self.rng = core.ExprRandom.seeded(
+        self._rng = core.ExprRandom.seeded(
             self.layer_id, self.sid, 0.0 if timeless_flag else self.time, s
         )
         return MISSING
@@ -820,7 +1017,7 @@ class EvalContext:
         a: object = ABSENT,
         b: object = ABSENT,
     ) -> object:
-        # random(max) / random(min, max): the base is the second argument
+        # In random(max) and random(min, max) the base is the second argument
         # (0 when absent), the span runs to the first (1 when absent).
         hi = None if a is ABSENT else self._val(a)
         lo = None if b is ABSENT else self._val(b)
@@ -836,19 +1033,20 @@ class EvalContext:
             return out
         return out[0]
 
-    def _random(self, *args: object) -> object:
-        if len(args) > 2:
-            raise ExprError("random() takes at most 2 arguments")
-        return self._rand_pair(self.rng.uniform, *args)
+    def _random(self, a: object = ABSENT, b: object = ABSENT) -> object:
+        return self._rand_pair(self.rng.uniform, a, b)
 
-    def _gauss_random(self, *args: object) -> object:
-        if len(args) > 2:
-            raise ExprError("gaussRandom() takes at most 2 arguments")
+    def _gauss_random(self, a: object = ABSENT, b: object = ABSENT) -> object:
         return self._rand_pair(
-            lambda lo, hi: ((1.96 + self.rng.gaussian()) / 3.92) * (hi - lo) + lo, *args
+            lambda lo, hi: ((1.96 + self.rng.gaussian()) / 3.92) * (hi - lo) + lo,
+            a,
+            b,
         )
 
-    def _posterize_time(self, fps: object) -> object:
+    def _posterize_time(self, fps: object = ABSENT) -> object:
+        # AE takes no rate as no change (AE 2026).
+        if fps is ABSENT:
+            return MISSING
         # A negative rate counts as its magnitude.
         f = abs(ops.arg_num(fps, self.legacy, 1, "posterizeTime"))
         # a rate of 0 sets the time to 0
@@ -856,7 +1054,7 @@ class EvalContext:
             self.time = 0.0
         else:
             self.time = snap_round(math.floor(self.time * f) / f, self.tb)
-        self.rng = core.ExprRandom.seeded(
+        self._rng = core.ExprRandom.seeded(
             self.layer_id, self.sid, self.time, self.random_seed or 0.0
         )
         return MISSING
@@ -864,8 +1062,10 @@ class EvalContext:
 
 def _color_args(value: object, name: str) -> list:
     c = ops._unwrap(value)
+    if c == []:
+        raise ExprError(ops.UNDEFINED_MSG)
     if not isinstance(c, list) or len(c) != 4:
-        raise ExprError(f"{name}() takes a 4-element array")
+        raise MethodArgsError(f"argument 1 to {name}() must be of dimension 4")
     return [ops.to_num(x) for x in c]
 
 
@@ -926,7 +1126,7 @@ def _transpose4(m: Mat4) -> Mat4:
 
 
 def _inverse4(m: Mat4) -> Mat4:
-    """Gauss-Jordan inverse: `Mat4.inverse` judges singularity on the
+    """Gauss-Jordan inverse. `Mat4.inverse` judges singularity on the
     affine part, which a projection does not have."""
     a = [list(m[i]) + [1.0 if i == j else 0.0 for j in range(4)] for i in range(4)]
     for col in range(4):
@@ -945,13 +1145,21 @@ def _inverse4(m: Mat4) -> Mat4:
 
 @functools.lru_cache(maxsize=None)
 def camel(name: str) -> str:
-    """A property's display name as expressions spell it: `Mask Opacity`
+    """A property's display name as expressions spell it, `Mask Opacity`
     is `maskOpacity`."""
     parts = [p for p in re.split(r"[^A-Za-z0-9]+", name) if p]
     if not parts:
         return ""
     head = parts[0][0].lower() + parts[0][1:]
     return head + "".join(p[0].upper() + p[1:] for p in parts[1:])
+
+
+_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
+def _array_index(name: str) -> int | None:
+    """The array index a member name is in JavaScript, else `None`."""
+    return int(name) if _INDEX.fullmatch(name) else None
 
 
 # Light Options expressions do not name (AE 2026).
@@ -1001,11 +1209,17 @@ _LAYER_ROTATIONS = {
 # Members a camera or a light does not have, a light keeping castsShadows.
 _AV_ONLY = frozenset(
     ["width", "height", "anchorPoint", "scale", "opacity", "audioLevels"]
-    + ["source", "timeRemap"]
+    + ["source", "timeRemap", "effect", "mask", "essentialProperty"]
     + list(_MATERIAL_ATTRS)
 )
 # The class the legacy engine names for a member a layer does not have.
 _LEGACY_LAYER_CLASS = {LayerType.CAMERA: "Camera", LayerType.LIGHT: "Light"}
+# The indexed groups a layer method reaches, with the index type AE names.
+_PARADES = {
+    "effect": ("ADBE Effect Parade", "unsigned int"),
+    "mask": ("ADBE Mask Parade", "int"),
+    "essentialProperty": ("ADBE Layer Overrides", "int"),
+}
 # Groups whose children a layer exposes directly (`layer.zoom`).
 _LAYER_SHORTCUT_GROUPS = (
     "ADBE Transform Group",
@@ -1070,14 +1284,6 @@ def missing_member(name: str, cls: str) -> MissingMember:
     )
 
 
-def _bad_argument(ctx: EvalContext, msg: str) -> ExprError:
-    return ExprError(("Bad argument: " if ctx.legacy else "") + msg)
-
-
-def _bad_method_args(ctx: EvalContext, msg: str) -> ExprError:
-    return ExprError(("Bad method arguments: " if ctx.legacy else "") + msg)
-
-
 def _index_arg(ctx: EvalContext, v: object, position: int, native: str) -> int:
     """A layer, effect, mask or param index. The legacy engine takes only an
     integral Number inside int32 that is not -0. The JS engine takes
@@ -1100,8 +1306,8 @@ def _index_arg(ctx: EvalContext, v: object, position: int, native: str) -> int:
         shown = "undefined"
     else:
         shown = ops.js_str(v)
-    raise ExprError(
-        f"Bad method arguments: Incorrect type for argument {position} "
+    raise MethodArgsError(
+        f"Incorrect type for argument {position} "
         f"(expected: '{native}'  provided: '{shown}')"
     )
 
@@ -1112,13 +1318,47 @@ def _group_index(ctx: EvalContext, v: object) -> int:
     as 0 and refuses a property or a layer."""
     if ctx.legacy:
         if isinstance(v, (HProp, HLayer)):
-            raise _bad_argument(ctx, "index out of range")
+            raise BadArgumentError("index out of range")
         if not (isinstance(v, bool) or ops.is_num(v)):
             return 0
     x = ops.to_num(v)
     if math.isnan(x) or math.isinf(x):
         return 0
     return ae_time.wrap32(int(x))
+
+
+def _child_named(children: list, key: str) -> PropertyBase | None:
+    """The child whose match name or display name is `key` as written."""
+    for child in children:
+        if child.match_name == key or child.name == key:
+            return child
+    return None
+
+
+def _child_call(
+    ctx: EvalContext, node: PropertyGroup, args: list, cls: str, zero_is_layer: bool
+) -> object:
+    """`layer(key)` or `group(key)`, a child by its match name or display name
+    as written, else by 1-based index (AE 2026)."""
+    if len(args) != 1:
+        raise MethodArgsError(
+            "parentheses should contain exactly one argument (the index)"
+        )
+    key = args[0]
+    children = node.properties
+    if isinstance(key, str):
+        child = _child_named(children, key)
+        if child is not None:
+            return wrap(ctx, child)
+        raise ExprError(
+            f"property or method named ‘{key}’ in Class ‘{cls}’ {_NOT_FOUND}"
+        )
+    i = _group_index(ctx, key)
+    if i == 0 and zero_is_layer:
+        return HLayer(ctx, node._containing_layer)
+    if not 1 <= i <= len(children):
+        raise BadArgumentError("index out of range")
+    return wrap(ctx, children[i - 1])
 
 
 def _property_group(ctx: EvalContext, node: PropertyBase, n: object) -> object:
@@ -1130,10 +1370,10 @@ def _property_group(ctx: EvalContext, node: PropertyBase, n: object) -> object:
         if isinstance(p, Layer):
             break
         p = p.parent_property
+    # AE names the function marker() in this message (AE 2026).
     k = 1 if n is ABSENT else int(ops.arg_num(n, ctx.legacy, 1, "marker"))
     if not 1 <= k <= len(chain):
-        raise _bad_method_args(
-            ctx,
+        raise MethodArgsError(
             "countUp argument to propertyGroup() must be between 1 and "
             f"{len(chain)} inclusive",
         )
@@ -1197,21 +1437,25 @@ class HComp(HostObject):
             return HostFn(self._layer_by_comment)
         return MISSING
 
-    def _layer(self, key: object = ABSENT, rel: object = ABSENT) -> object:
+    def _layer(self, key: object, rel: object = ABSENT) -> object:
         """By name, by 1-based index, or a layer plus an offset, the sum not
         wrapped (AE 2026)."""
         layers = self.comp.layers
         if isinstance(key, str) or isinstance(rel, str):
             if rel is not ABSENT:
-                raise ExprError('layer("name") can only take one argument')
+                raise MethodArgsError('layer("name") can only take one argument')
             return self._layer_named(cast("str", key))
-        if isinstance(key, HLayer) and rel is not ABSENT:
+        if rel is not ABSENT:
+            if not isinstance(key, HLayer):
+                raise BadArgumentError(
+                    "when layer() has two arguments, the first must be a layer",
+                )
             idx = key.layer.index + 1 + _index_arg(self.ctx, rel, 2, "int")
         else:
             # A layer alone is not an index, JS reads it as NaN.
             idx = _index_arg(self.ctx, key, 1, "int")
         if not 1 <= idx <= len(layers):
-            raise _bad_argument(self.ctx, f"layer index {idx} out of range")
+            raise BadArgumentError(f"layer index {idx} out of range")
         return HLayer(self.ctx, layers[idx - 1])
 
     def _layer_named(self, name: str) -> HLayer:
@@ -1220,10 +1464,10 @@ class HComp(HostObject):
                 return HLayer(self.ctx, layer)
         raise ExprError(f"layer named ‘{name}’ {_NOT_FOUND}")
 
-    def _layer_by_comment(self, text: object = ABSENT) -> HLayer:
+    def _layer_by_comment(self, text: object) -> HLayer:
         """The first layer whose comment contains `text`, case sensitive."""
         if not isinstance(text, str):
-            raise ExprError("Unexpected arguments in layerByComment")
+            raise MethodArgsError("Unexpected arguments in layerByComment")
         for layer in self.comp.layers:
             if text in layer.comment:
                 return HLayer(self.ctx, layer)
@@ -1317,7 +1561,9 @@ class HLayer(HostObject):
         if name == "hasParent":
             return L.parent is not None
         if name == "parent":
-            return HLayer(ctx, L.parent) if L.parent is not None else None
+            if L.parent is None:
+                raise ExprError("layer has no parent, can’t use .parent")
+            return HLayer(ctx, L.parent)
         if name == "enabled":
             return bool(L.enabled)
         if name == "active":
@@ -1328,6 +1574,15 @@ class HLayer(HostObject):
             return kind not in _RIG_TYPES and bool(L.has_audio)
         if name == "sourceTime":
             return HostFn(self._source_time)
+        # A layer shows these groups only with what they hold, Layer Styles
+        # once a style is applied, Audio with audio, the 3-D options on a
+        # 3-D layer (AE 2026).
+        if name == "layerStyle" and not self._styled():
+            return MISSING
+        if name == "audio" and (kind in _RIG_TYPES or not L.has_audio):
+            return MISSING
+        if name in ("materialOption", "geometryOption") and not self._is_3d():
+            return MISSING
         if name in _LAYER_GROUPS:
             try:
                 return wrap(ctx, L[_LAYER_GROUPS[name]])
@@ -1336,31 +1591,20 @@ class HLayer(HostObject):
         if name in _TRANSFORM_ALIASES:
             transform = cast("PropertyGroup", L["ADBE Transform Group"])
             return HProp(ctx, cast("Property", transform[_TRANSFORM_ALIASES[name]]))
-        if name == "effect":
-            return HostFn(
-                lambda key=ABSENT: self._child_of(
-                    "ADBE Effect Parade", key, "effect", "unsigned int"
-                )
-            )
-        if name == "mask":
-            return HostFn(
-                lambda key=ABSENT: self._child_of(
-                    "ADBE Mask Parade", key, "mask", "int"
-                )
-            )
-        if name == "essentialProperty":
-            return HostFn(
-                lambda key=ABSENT: self._child_of(
-                    "ADBE Layer Overrides", key, "essentialProperty", "int"
-                )
-            )
+        if name in _PARADES:
+            parade, native = _PARADES[name]
+            return HostFn(lambda key: self._child_of(parade, key, name, native))
         if name == "sourceRectAtTime":
             return HostFn(self._source_rect)
         if name in _CONVERSIONS:
             in_comp, kind = _CONVERSIONS[name]
+            ae_name = _AE_NAMES.get(name, name)
             return HostFn(
-                lambda p=MISSING, t=ABSENT: self._convert(
-                    self._vector_arg(p, name), self._space_time(t, name), in_comp, kind
+                lambda p, t=ABSENT: self._convert(
+                    self._vector_arg(p, ae_name),
+                    self._space_time(t, ae_name),
+                    in_comp,
+                    kind,
                 )
             )
         if name == "fromCompToSurface":
@@ -1373,7 +1617,7 @@ class HLayer(HostObject):
                 return HComp(ctx, source)
             return HSource(ctx, source)
         if name == "propertyIndex":
-            raise _bad_method_args(ctx, "propertyIndex can’t be used on this Property")
+            raise MethodArgsError("propertyIndex can’t be used on this Property")
         if name == "propertyGroup":
             return HostFn(self._property_group)
         if not children:
@@ -1396,13 +1640,13 @@ class HLayer(HostObject):
         return MISSING
 
     def _source_time(self, t: object = ABSENT) -> float:
-        """The layer's source time at comp time `t`: the Time Remap value
+        """The layer's source time at comp time `t`, the Time Remap value
         when enabled, else the stretched layer time. AE holds `t` to
         [-10800, 10800] s and snaps it to the layer's ticks, half up, before
         mapping it (AE 2026)."""
         L = self.layer
         tt = self._t(t, 1, "sourceTime")
-        tt = snap_round(min(max(tt, -10800.0), 10800.0), L._layer_timebase())
+        tt = snap_round(_held_time(tt), L._layer_timebase())
         if getattr(L, "time_remap_enabled", False):
             remap = cast("Property", L["ADBE Time Remapping"])
             value = float(cast("float", self.ctx.pre_value(remap, tt)))
@@ -1410,39 +1654,31 @@ class HLayer(HostObject):
             if source is not None and hasattr(source, "layers"):
                 return snap_round(value, int(source._cdta.internal_timebase))
             return value
-        transform = cast("PropertyGroup", L["ADBE Transform Group"])
-        anchor = cast("Property", transform["ADBE Opacity"])
-        return anchor._layer_time_from_comp(tt)
+        return (tt - L._time_origin) / L._stretch_factor
 
     def call(self, args: list) -> object:
-        return self._child(self.layer, args[0])
+        """A layer group by name, else by 1-based index (AE 2026)."""
+        cls = self.legacy_class if self.ctx.legacy else "Group"
+        return _child_call(self.ctx, self.layer, args, cls, False)
 
     def _property_group(self, n: object = ABSENT) -> object:
-        raise _bad_method_args(
-            self.ctx, "Layer-level property groups don't have enclosing groups"
-        )
-
-    def _child(self, group: PropertyGroup, key: object) -> object:
-        key = ops._unwrap(key)
-        try:
-            if isinstance(key, str):
-                return wrap(self.ctx, group[key])
-            return wrap(self.ctx, group[int(ops.to_num(key)) - 1])
-        except (KeyError, IndexError):
-            raise ExprError(f"property {key!r} not found") from None
+        raise MethodArgsError("Layer-level property groups don't have enclosing groups")
 
     def _child_of(self, parade: str, key: object, kind: str, native: str) -> object:
-        """`effect(i)` or `mask(i)`, by name or by 1-based index."""
-        group = cast("PropertyGroup", self.layer[parade])
+        """`effect(i)` or `mask(i)`, by name or by 1-based index. A layer
+        without the group reads as an empty one."""
+        try:
+            children = cast("PropertyGroup", self.layer[parade]).properties
+        except KeyError:
+            children = []
         if isinstance(key, str):
-            try:
-                return wrap(self.ctx, group[key])
-            except (KeyError, IndexError):
-                raise ExprError(f"{kind} named ‘{key}’ {_NOT_FOUND}") from None
+            child = _child_named(children, key)
+            if child is not None:
+                return wrap(self.ctx, child)
+            raise ExprError(f"{kind} named ‘{key}’ {_NOT_FOUND}")
         i = _index_arg(self.ctx, key, 1, native)
-        children = group.properties
         if not 1 <= i <= len(children):
-            raise _bad_argument(self.ctx, f"{kind}() index out of range")
+            raise BadArgumentError(f"{kind}() index out of range")
         return wrap(self.ctx, children[i - 1])
 
     def _t(self, t: object, position: int, fn: str) -> float:
@@ -1486,6 +1722,12 @@ class HLayer(HostObject):
     def _is_3d(self) -> bool:
         layer = self.layer
         return bool(layer._ldta.three_d_layer) or layer._ldta.layer_type in _RIG_TYPES
+
+    def _styled(self) -> bool:
+        try:
+            return self.layer["ADBE Layer Styles"].enabled
+        except KeyError:
+            return False
 
     def _world_m(self, tt: float) -> Mat4:
         layer = self.layer
@@ -1560,11 +1802,11 @@ class HLayer(HostObject):
         ):
             # an object, a function or a layer
             self._space_num(v, 1, fn)
-        raise _bad_argument(
-            self.ctx, f"First argument to {fn} must be a vector of length 2 or 3"
+        raise BadArgumentError(
+            f"First argument to {fn} must be a vector of length 2 or 3"
         )
 
-    def _from_comp_to_surface(self, p: object = MISSING, t: object = ABSENT) -> list:
+    def _from_comp_to_surface(self, p: object, t: object = ABSENT) -> list:
         """The point of the layer's z = 0 plane under comp point `p`, the
         active camera's ray met with the plane on a 3-D layer. The active
         camera itself, or a plane met behind it, cannot be projected onto
@@ -1578,7 +1820,7 @@ class HLayer(HostObject):
         if self.layer.containing_comp._active_camera_at(tt) is self.layer:
             raise error
         m = self._comp_m(tt)
-        # The layer point (u, v, 0) lands on (x, y): two linear equations.
+        # The layer point (u, v, 0) lands on (x, y), two linear equations.
         a = [m[0][i] - x * m[3][i] for i in (0, 1, 3)]
         b = [m[1][i] - y * m[3][i] for i in (0, 1, 3)]
         det = a[0] * b[1] - a[1] * b[0]
@@ -1644,17 +1886,22 @@ class HSource(HostObject):
         if name == "sourceText":
             if not is_json:
                 return None
-            with open(item.file, encoding="utf-8") as f:
-                return f.read()
+            try:
+                with open(item.file, encoding="utf-8") as f:
+                    return f.read()
+            except (OSError, UnicodeDecodeError):
+                raise UnsupportedError(
+                    f"cannot read the footage file {item.file}"
+                ) from None
         if name == "sourceData":
             if not is_json:
                 return None
-            raise ExprError("sourceData of a JSON file is not supported")
+            raise UnsupportedError("sourceData of a JSON file is not supported")
         if name in ("dataValue", "dataKeyCount", "dataKeyTimes", "dataKeyValues"):
 
             def data(*args: object) -> object:
                 if is_json:
-                    raise ExprError(f"{name} of a JSON file is not supported")
+                    raise UnsupportedError(f"{name} of a JSON file is not supported")
                 return MISSING if self.ctx.legacy else None
 
             return HostFn(data)
@@ -1664,6 +1911,7 @@ class HSource(HostObject):
 class HProject(HostObject):
     """`thisProject`, the project's colour settings."""
 
+    js_type = "object"
     legacy_class = "Project"
 
     def __init__(self, project: Project) -> None:
@@ -1962,15 +2210,11 @@ class HShape(HostObject):
         obj = cls(
             shape.vertices, shape.in_tangents, shape.out_tangents, shape.closed, size
         )
-        if shape._given is None and not shape._is_roto_bezier():
-            scale = shape._comp_size if shape._is_mask else None
-            width, height = scale if scale is not None else (1.0, 1.0)
-            box, points = shape._stored_geometry()
-            obj.handles = to_absolute(box, points, (0.0, 0.0, width, height))
+        obj.handles = shape._stored_handles()
         return obj
 
     def recentred(self, size: tuple[float, float] | None) -> HShape:
-        """This mask path on a layer of mask space `size`: AE keeps it at
+        """This mask path on a layer of mask space `size`. AE keeps it at
         the same place from the layer centre (AE 2026, any anchor point).
         A stored path moves in float32 and reads back in 16.16."""
         if self.size is None or size is None:
@@ -1984,14 +2228,9 @@ class HShape(HostObject):
             [_fixed_point(_f4(x + dx)), _fixed_point(_f4(y + dy))]
             for x, y in self.handles
         ]
-        n = len(pts)
-        verts = pts[::3]
-        outs = []
-        ins = []
-        for i, v in enumerate(verts):
-            outs.append([pts[3 * i + 1][0] - v[0], pts[3 * i + 1][1] - v[1]])
-            ins.append([pts[(3 * i - 1) % n][0] - v[0], pts[(3 * i - 1) % n][1] - v[1]])
-        return HShape(verts, ins, outs, self.closed, size)
+        return HShape(
+            pts[::3], _tangents(pts, -1), _tangents(pts, 1), self.closed, size
+        )
 
     def as_dict(self) -> dict:
         return {
@@ -2003,39 +2242,39 @@ class HShape(HostObject):
         }
 
     def get(self, name: str) -> object:
-        if name == "points":
-            return HostFn(lambda t=MISSING: [list(p) for p in self.vertices])
-        if name == "inTangents":
-            return HostFn(lambda t=MISSING: [list(p) for p in self.in_tangents])
-        if name == "outTangents":
-            return HostFn(lambda t=MISSING: [list(p) for p in self.out_tangents])
+        if name in _PATH_FIELDS:
+            rows = getattr(self, _PATH_FIELDS[name])
+            return HostFn(lambda t=MISSING: [list(p) for p in rows])
         if name == "isClosed":
             return HostFn(lambda t=MISSING: self.closed)
         return MISSING
 
 
-_ARRAY_PIECE = "array piece can’t expand to more than one value"
+# The coordinate members of a path, by the HShape field they read.
+_PATH_FIELDS = {
+    "points": "vertices",
+    "inTangents": "in_tangents",
+    "outTangents": "out_tangents",
+}
 
 
 def _path_rows(ctx: EvalContext, v: object, word: str) -> list:
     """One array argument of `createPath`, each entry two numbers."""
     v = ops._unwrap(v)
     if not isinstance(v, list):
-        raise _bad_method_args(
-            ctx, f"createPath requires an array as the {word} parameter"
-        )
+        raise MethodArgsError(f"createPath requires an array as the {word} parameter")
     rows = []
     for i, entry in enumerate(v):
         entry = ops._unwrap(entry)
         if not isinstance(entry, list) or len(entry) != 2:
-            raise _bad_argument(
-                ctx, f"argument {i + 1} to createPath() must be 2 numbers"
+            raise BadArgumentError(
+                f"argument {i + 1} to createPath() must be 2 numbers"
             )
         row = []
         for c in entry:
             c = ops._unwrap(c)
             if isinstance(c, list) and len(c) > 1:
-                raise ExprError(_ARRAY_PIECE)
+                raise ExprError(ops.ARRAY_PIECE_MSG)
             row.append(ops.arg_num(c, ctx.legacy, i + 1, "createPath"))
         rows.append(row)
     return rows
@@ -2056,8 +2295,7 @@ def _create_path(ctx: EvalContext, *args: object) -> HShape:
     vout = _path_rows(ctx, args[2], "third") if len(args) > 2 else []
     closed = len(args) < 4 or ops.arg_flag(args[3], ctx.legacy, 4, "createPath")
     if not pts or (vin and len(vin) != len(pts)) or (vout and len(vout) != len(pts)):
-        raise _bad_method_args(
-            ctx,
+        raise MethodArgsError(
             "createPath requires the points, inTangents, and outTangents to "
             "contain at least 1 point, and all be the same size",
         )
@@ -2199,8 +2437,8 @@ class HGroup(HostObject):
             # A layer-level group knows its index when reached from the
             # layer, not from a child (AE 2026).
             if isinstance(g.parent_property, Layer) and self.from_child:
-                raise _bad_method_args(
-                    self.ctx, "Layer-level property groups don't have enclosing groups"
+                raise MethodArgsError(
+                    "Layer-level property groups don't have enclosing groups"
                 )
             idx = g.property_index
             return float(idx + 1) if idx is not None else MISSING
@@ -2230,8 +2468,7 @@ class HGroup(HostObject):
             "ADBE Text Animators",
         ):
             # `typeof` does not hide this one (AE 2026).
-            raise _bad_method_args(
-                self.ctx,
+            raise MethodArgsError(
                 f"can’t look for property by name in group ‘{g.name}’. You must use (index)",
             )
         return MISSING
@@ -2240,27 +2477,13 @@ class HGroup(HostObject):
         return self.group.name
 
     def call(self, args: list) -> object:
-        """A child by name, else by index, 0 being the layer (AE 2026)."""
-        key = args[0] if args else MISSING
-        if isinstance(key, str):
-            try:
-                return wrap(self.ctx, self.group[key])
-            except (KeyError, IndexError):
-                raise ExprError(
-                    f"property or method named ‘{key}’ in Class ‘Group’ {_NOT_FOUND}"
-                ) from None
-        i = _group_index(self.ctx, key)
-        if i == 0:
-            return HLayer(self.ctx, self.group._containing_layer)
-        children = self.group.properties
-        if not 1 <= i <= len(children):
-            raise _bad_argument(self.ctx, "index out of range")
-        return wrap(self.ctx, children[i - 1])
+        """A child by name, else by index, 0 being an effect's layer (AE 2026)."""
+        return _child_call(self.ctx, self.group, args, "Group", self.group.is_effect)
 
-    def _param(self, key: object = ABSENT) -> object:
+    def _param(self, key: object) -> object:
         """An effect parameter by display name or 1-based index. A group in
         that slot, or the name `""`, is an unusable parameter."""
-        unusable = ExprError("can’t use this param type")
+        unusable = BadArgumentError("can’t use this param type")
         children = self.group.properties
         if isinstance(key, str):
             if key == "":
@@ -2273,15 +2496,11 @@ class HGroup(HostObject):
         else:
             i = _index_arg(self.ctx, key, 1, "unsigned int")
             if not 1 <= i <= len(children):
-                raise _bad_argument(self.ctx, "param() index out of range")
+                raise BadArgumentError("param() index out of range")
             child = children[i - 1]
         if isinstance(child, PropertyGroup):
             raise unusable
         return wrap(self.ctx, child)
-
-
-# Loops on a mask path are an error (AE 2026, every loop type).
-_PATH_MATCH_NAMES = frozenset({"ADBE Mask Shape"})
 
 
 def _half_up(x: Fraction) -> int:
@@ -2381,8 +2600,7 @@ class HParams(HostObject):
 
     js_type = "object"
 
-    def __init__(self, ctx: EvalContext, params: dict) -> None:
-        self.ctx = ctx
+    def __init__(self, params: dict) -> None:
         self.params = params
 
     def text(self) -> str:
@@ -2409,6 +2627,13 @@ class HKey(HostObject):
     def text(self) -> str:
         return "[object Object]"
 
+    def expr_value(self) -> object:
+        """A key stands for its value as a result, a marker key for itself
+        (AE 2026)."""
+        if self.prop.property_value_type == PVT.MARKER:
+            return self
+        return self.get("value")
+
     def get(self, name: str) -> object:
         kf = self.prop.keyframes[self.index - 1]
         if name == "time":
@@ -2417,7 +2642,7 @@ class HKey(HostObject):
             return float(self.index)
         if self.prop.property_value_type == PVT.MARKER:
             if name == "parameters":
-                return HParams(self.ctx, cast("MarkerValue", kf.value).params)
+                return HParams(cast("MarkerValue", kf.value).params)
             field = _MARKER_FIELDS.get(name)
             return plain(getattr(kf.value, field)) if field is not None else MISSING
         value = plain(kf.value)
@@ -2429,9 +2654,17 @@ class HKey(HostObject):
         value = nice_forward(self.prop, value)
         if name == "value":
             return value
-        if name.isdigit() and isinstance(value, list) and int(name) < len(value):
-            return value[int(name)]
+        i = _array_index(name)
+        if i is not None and isinstance(value, list) and i < len(value):
+            return value[i]
         return MISSING
+
+
+# The rate and noise members py_aep does not evaluate on a path.
+_PATH_RATES = frozenset(
+    ["wiggle", "temporalWiggle", "smooth", "velocity", "speed"]
+    + ["velocityAtTime", "speedAtTime"]
+)
 
 
 class HProp(HostObject):
@@ -2473,9 +2706,7 @@ class HProp(HostObject):
         if name == "value":
             return self.value_at(self.ctx.time)
         if name == "valueAtTime":
-            return HostFn(
-                lambda t=ABSENT: self.value_at(self._time_arg(t, 1, "valueAtTime"))
-            )
+            return HostFn(lambda t: self.value_at(self._time_arg(t, 1, "valueAtTime")))
         if name == "numKeys":
             return float(len(p.keyframes))
         if name == "key":
@@ -2510,6 +2741,17 @@ class HProp(HostObject):
         ):
             # A text property has no noise, loop or rate members (AE 2026).
             return MISSING
+        if p.property_value_type == PVT.SHAPE and name in _PATH_RATES:
+            if name == "velocity" and self.ctx.legacy:
+                # The legacy engine's path has no velocity (AE 2026).
+                return MISSING
+
+            def unsupported(*args: object) -> object:
+                raise UnsupportedError(f"{name} of a path is not supported")
+
+            return (
+                unsupported() if name in ("velocity", "speed") else HostFn(unsupported)
+            )
         if name == "wiggle":
             return HostFn(self._wiggle)
         if name == "temporalWiggle":
@@ -2523,23 +2765,16 @@ class HProp(HostObject):
                 )
             )
         if name == "velocityAtTime":
-            return HostFn(
-                lambda t=ABSENT: self._velocity(self._time_arg(t, 1, "velocityAtTime"))
-            )
+            return HostFn(self._velocity)
         if name == "speedAtTime":
-            return HostFn(
-                lambda t=ABSENT: self._speed(self._time_arg(t, 1, "speedAtTime"))
-            )
+            return HostFn(self._speed)
         if name == "velocity":
-            return self._velocity(self.ctx.time)
+            return self._velocity()
         if name == "speed":
-            return self._speed(self.ctx.time)
-        if name.isdigit():
-            v = self.value_at(self.ctx.time)
-            i = int(name)
-            if isinstance(v, list) and i < len(v):
-                return v[i]
-            return MISSING
+            return self._speed()
+        i = _array_index(name)
+        if i is not None:
+            return self._index(i)
         if p.property_value_type == PVT.TEXT_DOCUMENT and name in _TEXT_MEMBERS:
             return self._text_member(name)
         if name in ("items", "text", "textAtTime"):
@@ -2554,7 +2789,7 @@ class HProp(HostObject):
                     raise ExprError(f"{p.name} is not a path property")
                 if name == "isClosed":
                     return shape.closed
-                return _grid16(cast("list", cast("HostFn", shape.get(name)).fn()))
+                return _grid16(getattr(shape, _PATH_FIELDS[name]))
 
             return HostFn(member)
         if p.property_value_type == PVT.SHAPE:
@@ -2562,6 +2797,32 @@ class HProp(HostObject):
                 return HostFn(lambda pct=ABSENT, t=ABSENT: self._on_path(name, pct, t))
             if name == "createPath":
                 return HostFn(lambda *args: _create_path(self.ctx, *args))
+        return MISSING
+
+    def _index(self, i: int) -> object:
+        """`p[i]`. A numeric stream answers below its dimensions. Past them
+        the legacy engine refuses every index, the JavaScript engine those
+        up to 3, which it also refuses on a text, path or marker stream of
+        dimension 1. A higher index is undefined (AE 2026)."""
+        v = self.value_at(self.ctx.time)
+        if isinstance(v, list):
+            if i < len(v):
+                return v[i]
+            dims = len(v)
+        elif isinstance(v, (int, float)):
+            if i == 0:
+                return v
+            dims = 1
+        elif self.ctx.legacy or i == 0:
+            # A legacy text stream indexes its string. Index 0 of the others
+            # is a meaningless number in AE, not mirrored.
+            return MISSING
+        else:
+            dims = 1
+        if self.ctx.legacy or i <= 3:
+            raise BadArgumentError(
+                f"index {i} out of range for stream of dimension {dims}"
+            )
         return MISSING
 
     def _text_member(self, name: str) -> object:
@@ -2665,28 +2926,25 @@ class HProp(HostObject):
             return self.ctx.time
         return snap_round(self._time_arg(t, position, fn), self.ctx.tb)
 
-    def _key(self, i: object = ABSENT) -> object:
+    def _key(self, i: object) -> object:
         kfs = self.prop.keyframes
         if self.prop.property_value_type == PVT.MARKER and isinstance(i, str):
             # A marker is also addressed by its comment.
             for n, kf in enumerate(kfs):
                 if cast("MarkerValue", kf.value).comment == i:
                     return HKey(self.ctx, self.prop, n + 1)
-            raise _bad_method_args(self.ctx, f"No marker named '{i}'")
+            raise MethodArgsError(f"No marker named '{i}'")
         idx = ae_time.int32(ops.arg_num(i, self.ctx.legacy, 1, "key"))
         if not 1 <= idx <= len(kfs):
-            raise _bad_method_args(
-                self.ctx, f"This property has no keyframe number {idx}"
-            )
+            raise MethodArgsError(f"This property has no keyframe number {idx}")
         return HKey(self.ctx, self.prop, idx)
 
-    def _nearest_key(self, t: object = ABSENT) -> object:
+    def _nearest_key(self, t: object) -> object:
         tt = self._time_arg(t, 1, "nearestKey")
         kfs = self.prop.keyframes
         if not kfs:
-            raise ExprError("no keyframes")
-        best = min(range(len(kfs)), key=lambda i: (abs(kfs[i].time - tt), i))
-        return HKey(self.ctx, self.prop, best + 1)
+            raise MethodArgsError("This property has no keyframes")
+        return HKey(self.ctx, self.prop, self.prop.nearest_key_index(tt) + 1)
 
     def _adjacent_key(self, fn: str, t: object = ABSENT) -> object:
         """The first key after `t`, else the last key, or the last key at or
@@ -2694,7 +2952,7 @@ class HProp(HostObject):
         tt = self._time_arg(t, 1, fn)
         kfs = self.prop.keyframes
         if not kfs:
-            raise ExprError("no keyframes")
+            raise MethodArgsError("This property has no keyframes")
         if fn == "nextKey":
             index = len(kfs)
             for i, kf in enumerate(kfs):
@@ -2710,7 +2968,7 @@ class HProp(HostObject):
 
     def _sid(self) -> int:
         stream = getattr(self, "index_stream", None) or stream_components(self.prop)
-        return core.stream_id(stream) & 0xFFFFFFFF
+        return core.stream_id(stream)
 
     def _noise_args(
         self, fn: str, freq: object, amp: object, octaves: object, amp_mult: object
@@ -2726,8 +2984,8 @@ class HProp(HostObject):
 
     def _wiggle(
         self,
-        freq: object = ABSENT,
-        amp: object = ABSENT,
+        freq: object,
+        amp: object,
         octaves: object = ABSENT,
         amp_mult: object = ABSENT,
         t: object = ABSENT,
@@ -2747,8 +3005,8 @@ class HProp(HostObject):
 
     def _temporal_wiggle(
         self,
-        freq: object = ABSENT,
-        amp: object = ABSENT,
+        freq: object,
+        amp: object,
         octaves: object = ABSENT,
         amp_mult: object = ABSENT,
         t: object = ABSENT,
@@ -2782,18 +3040,18 @@ class HProp(HostObject):
         around `t`, each snapped to a tick (measured on AE 2026)."""
         ctx = self.ctx
         legacy = ctx.legacy
+        # Every argument is a number before any range is checked (AE 2026).
         w = 0.2 if width is ABSENT else ops.arg_num(width, legacy, 1, "smooth")
-        if not 0.0 < w < 1000.0:
-            raise _bad_method_args(
-                ctx, "width argument to smooth must be between 0 and 1000 exclusive"
-            )
         n = 5 if samples is ABSENT else int(ops.arg_num(samples, legacy, 2, "smooth"))
+        tt = self._snapped_time_arg(t, 3, "smooth")
+        if not 0.0 < w < 1000.0:
+            raise MethodArgsError(
+                "width argument to smooth must be between 0 and 1000 exclusive"
+            )
         if not 1 <= n <= 100:
-            raise _bad_method_args(
-                ctx,
+            raise MethodArgsError(
                 "numSamples argument to smooth must be between 1 and 100 inclusive",
             )
-        tt = self._snapped_time_arg(t, 3, "smooth")
         half = w * 0.5
         acc = None
         for i in range(n):
@@ -2813,34 +3071,33 @@ class HProp(HostObject):
         if kind is ABSENT:
             return "cycle"
         if not isinstance(kind, str):
-            raise _bad_argument(
-                self.ctx, f"argument 1 to {fn} must be a String or Number"
-            )
+            raise BadArgumentError(f"argument 1 to {fn} must be a String or Number")
         if kind.lower() not in ("cycle", "pingpong", "offset", "continue"):
-            raise _bad_argument(
-                self.ctx, f"{kind} is not a legal value for argument 1 to {fn}"
+            raise BadArgumentError(
+                f"{kind} is not a legal value for argument 1 to {fn}"
             )
         return kind.lower()
 
     def _loop(self, loop_in: bool, kind: object, count: object, fn: str) -> object:
         """`count` is the number of keyframes, or the duration of the
         Duration loops."""
-        kind = self._loop_type(kind, fn)
-        duration = fn.endswith("Duration")
-        if duration and kind == "continue":
-            raise ExprError('the duration loops have no "continue" type')
+        # AE checks the keys, the count, then the type (AE 2026).
         kfs = self.prop.keyframes
         t = self.ctx.time
         if not kfs:
-            raise ExprError("This property has no keyframes")
-        if self.prop.match_name in _PATH_MATCH_NAMES:
-            # AE 2026 refuses every loop type on a path.
-            raise ExprError("loops are not supported on a path")
+            raise MethodArgsError("This property has no keyframes")
         c = 0.0 if count is ABSENT else ops.arg_num(count, self.ctx.legacy, 2, fn)
+        kind = self._loop_type(kind, fn)
         if kind == "continue" and count is not ABSENT:
-            raise ExprError(
+            raise MethodArgsError(
                 f'when argument 1 to {fn} is "CONTINUE", no second argument is allowed'
             )
+        # A continue loop has no duration, the Duration loops continue as the
+        # others do (AE 2026).
+        duration = fn.endswith("Duration") and kind != "continue"
+        if self.prop.match_name == "ADBE Mask Shape":
+            # AE 2026 refuses every loop type on a mask path.
+            raise ExprError("loops are not supported on a path")
         # Exactly 0 loops every key, a count truncated to 0 or less none.
         n = len(kfs) if c == 0 else int(c)
         if len(kfs) < 2:
@@ -2942,14 +3199,19 @@ class HProp(HostObject):
 
         return _loop_value(kind, loop_in, lo, hi, *divmod(delta, span), at_comp)
 
-    def _velocity(self, t: float) -> object:
+    def _at(self, t: object, fn: str) -> float:
+        """The time argument `t` of `fn`, the current time when absent."""
+        return self.ctx.time if t is ABSENT else self._time_arg(t, 1, fn)
+
+    def _velocity(self, t: object = ABSENT) -> object:
+        """`velocity`, or `velocityAtTime(t)`, which checks the property
+        before its argument (AE 2026)."""
         if self.prop.match_name == "ADBE Orientation":
             raise ExprError("velocity is not supported for the orientation property")
         if self.prop._color:
             raise ExprError("velocity is not supported for color properties")
-        vel, _ = self.ctx.velocity(self.prop, t)
-        v = self.value_at(t)
-        return vel if isinstance(v, list) else vel[0]
+        vel, _ = self.ctx.velocity(self.prop, self._at(t, "velocityAtTime"))
+        return vel if isinstance(self.prop._own_value(), list) else vel[0]
 
     def _eased_speed(self, t: float) -> float:
         """Orientation and colour speed, the slope of the segment's normalised
@@ -2995,20 +3257,23 @@ class HProp(HostObject):
         curve = [(0.0, 0.0), (cx1, cy1), (cx2, cy2), (1.0, 1.0)]
         return rate * ae_keys._deriv_from_x(curve, (tu - k0.time_units) / span)
 
-    def _speed(self, t: float) -> object:
+    def _speed(self, t: object = ABSENT) -> object:
         """A motion path's speed is its rate along the path. A scalar
         stream reports its velocity, sign included. Any other vector is an
-        error (AE 2026)."""
-        if self.prop.match_name == "ADBE Orientation" or self.prop._color:
-            return self._eased_speed(t)
-        vel, speed = self.ctx.velocity(self.prop, t)
-        v = self.value_at(t)
-        if not isinstance(v, list):
-            return vel[0]
-        if not self.prop._has_motion_path:
+        error, found before `speedAtTime`'s argument (AE 2026)."""
+        multi = isinstance(self.prop._own_value(), list)
+        eased = self.prop.match_name == "ADBE Orientation" or self.prop._color
+        if multi and not eased and not self.prop._has_motion_path:
             raise ExprError(
-                "speed is not supported for non-spatial, multi-dimensional properties"
+                "speed is not supported for non-spatial, multi-dimensional "
+                "properties - use velocity instead"
             )
+        tt = self._at(t, "speedAtTime")
+        if eased:
+            return self._eased_speed(tt)
+        vel, speed = self.ctx.velocity(self.prop, tt)
+        if not multi:
+            return vel[0]
         if speed is None:
             speed = math.sqrt(sum(x * x for x in vel))
         return speed

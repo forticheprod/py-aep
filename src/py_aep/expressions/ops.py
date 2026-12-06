@@ -21,6 +21,26 @@ MISSING = object()  # JS undefined
 class ExprError(Exception):
     """The expression failed. AE then shows the pre-expression value."""
 
+    # What the legacy engine writes before the message, the bridge adds it.
+    legacy_prefix = ""
+
+
+class MethodArgsError(ExprError):
+    """Arguments a host function refuses."""
+
+    legacy_prefix = "Bad method arguments: "
+
+
+class BadArgumentError(ExprError):
+    """An argument a host function cannot use."""
+
+    legacy_prefix = "Bad argument: "
+
+
+class UnsupportedError(ExprError):
+    """What py_aep cannot evaluate. It fails the evaluation even when the
+    expression catches it, and a nested read passes it on."""
+
 
 def is_num(v: object) -> TypeGuard[float]:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -43,7 +63,7 @@ def _str_to_num(s: str) -> float:
 
 
 def _join(v: list) -> str:
-    """`Array.prototype.join`: null and undefined elements are empty."""
+    """`Array.prototype.join`, null and undefined elements empty."""
     parts = []
     for x in v:
         x = _unwrap(x)
@@ -74,16 +94,22 @@ def to_num(v: object) -> float:
 
 
 # ------------------------------------------- arguments of globals and methods
-# AE 2026, probe batches p5 and p6 (ae_truth_p5/rules_*.md): nearly every
-# numeric argument goes through one check, on both engines.
+# Nearly every numeric argument goes through one check, on both engines
+# (AE 2026).
 UNDEFINED_MSG = (
     "Undefined value used in expression (could be an out of range array subscript?)"
 )
 NUMERIC_MSG = "couldn’t turn result into numeric value"
+LEGACY_NUMERIC_MSG = "invalid numeric result (divide by zero?)"
+ARRAY_PIECE_MSG = "array piece can’t expand to more than one value"
 
 
 def object_msg(kind: str = "") -> str:
     return f"Object of type {kind} found where a Number, Array, or Property is needed"
+
+
+def dimension_msg(dims: int, n: int) -> str:
+    return f"expression result must be of dimension {dims}, not {n}"
 
 
 def arg_num(v: object, legacy: bool, position: int = 1, fn: str = "") -> float:
@@ -106,7 +132,7 @@ def arg_num(v: object, legacy: bool, position: int = 1, fn: str = "") -> float:
         raise ExprError(object_msg(type(v).__name__ if not callable(v) else ""))
     x = to_num(v)
     if math.isnan(x) or math.isinf(x):
-        raise ExprError(NUMERIC_MSG)
+        raise ExprError(LEGACY_NUMERIC_MSG if legacy else NUMERIC_MSG)
     return x
 
 
@@ -144,60 +170,40 @@ def _unwrap(v: object) -> object:
 
 
 def _pair(
-    a: object, b: object, fn: Callable[[float, float], float], name: str
+    a: float | list[float],
+    b: float | list[float],
+    fn: Callable[[float, float], float],
+    name: str,
 ) -> object:
-    """AE's array arithmetic. `+` and `-` run element-wise over the longer
-    operand, a scalar counting as a 1-element array (`[1,2]+5 = [6,2]`,
-    `5-[1,2] = [4,-2]`). `*` and `/` broadcast a scalar (or a 1-element
-    array) but refuse array*array and number/array. Empty arrays and
-    strings are errors."""
-    a = _unwrap(a)
-    b = _unwrap(b)
-    a_arr = isinstance(a, list)
-    b_arr = isinstance(b, list)
-    if not a_arr and not b_arr:
-        return fn(to_num(a), to_num(b))
-    if (a_arr and not a) or (b_arr and not b):
-        raise ExprError("empty array in arithmetic")
+    """AE's array arithmetic on checked numbers and non-empty arrays. `+`
+    and `-` run element-wise over the longer operand, a scalar counting as
+    a 1-element array (`[1,2]+5 = [6,2]`, `5-[1,2] = [4,-2]`). `*` and `/`
+    broadcast a scalar or a 1-element array, and refuse array*array and
+    number/array."""
     if name in ("*", "/"):
-        if a_arr and len(a) == 1:
-            a, a_arr = to_num(a[0]), False
-        if b_arr and len(b) == 1:
-            b, b_arr = to_num(b[0]), False
-        if a_arr and b_arr:
-            raise ExprError(f"array {name} array")
-        if not a_arr and b_arr and name == "/":
-            raise ExprError("number / array")
+        if isinstance(a, list) and len(a) == 1:
+            a = a[0]
+        if isinstance(b, list) and len(b) == 1:
+            b = b[0]
+        if name == "/" and isinstance(b, list):
+            raise MethodArgsError("second argument to div() must be a scalar")
         if isinstance(a, list):
-            k = to_num(b)
-            return [fn(to_num(x), k) for x in a]
+            if isinstance(b, list):
+                raise MethodArgsError("one argument to mul() must be a scalar")
+            return [fn(x, b) for x in a]
         if isinstance(b, list):
-            k = to_num(a)
-            return [fn(k, to_num(x)) for x in b]
-        return fn(to_num(a), to_num(b))
-    if isinstance(a, str) or isinstance(b, str):
-        raise ExprError(f"array {name} string")
-    n = max(len(a) if isinstance(a, list) else 1, len(b) if isinstance(b, list) else 1)
+            return [fn(a, x) for x in b]
+        return fn(a, b)
+    if not isinstance(a, list) and not isinstance(b, list):
+        return fn(a, b)
+    a_list = _vec(a)
+    b_list = _vec(b)
     out = []
-    for i in range(n):
-        if isinstance(a, list):
-            x = to_num(a[i]) if i < len(a) else 0.0
-        else:
-            x = to_num(a) if i == 0 else 0.0
-        if isinstance(b, list):
-            y = to_num(b[i]) if i < len(b) else 0.0
-        else:
-            y = to_num(b) if i == 0 else 0.0
+    for i in range(max(len(a_list), len(b_list))):
+        x = a_list[i] if i < len(a_list) else 0.0
+        y = b_list[i] if i < len(b_list) else 0.0
         out.append(fn(x, y))
     return out
-
-
-def mul(a: object, b: object) -> object:
-    return _pair(a, b, lambda x, y: x * y, "*")
-
-
-def div(a: object, b: object) -> object:
-    return _pair(a, b, _js_div, "/")
 
 
 def _js_div(x: float, y: float) -> float:
@@ -218,6 +224,14 @@ def js_str(v: object) -> str:
         return "null"
     if isinstance(v, list):
         return _join(v)
+    if v is MISSING:
+        return "undefined"
+    if isinstance(v, dict):
+        return "[object Object]"
+    cls = getattr(v, "legacy_class", None)
+    if cls is not None:
+        # A host object.
+        return f"[object {cls}]"
     return str(v)
 
 
@@ -251,49 +265,49 @@ def num_to_str(x: float) -> str:
 
 
 # --------------------------------------------------------- vector globals
-def _vec(v: object) -> list[float]:
-    v = _unwrap(v)
-    if isinstance(v, list):
-        return [to_num(x) for x in v]
-    return [to_num(v)]
+def _vec(v: float | list[float]) -> list[float]:
+    return v if isinstance(v, list) else [v]
 
 
-def v_add(a: object, b: object) -> object:
+def v_add(a: float | list[float], b: float | list[float]) -> object:
     return _pair(a, b, lambda x, y: x + y, "+")
 
 
-def v_sub(a: object, b: object) -> object:
+def v_sub(a: float | list[float], b: float | list[float]) -> object:
     return _pair(a, b, lambda x, y: x - y, "-")
 
 
-def v_mul(a: object, b: object) -> object:
-    return mul(a, b)
+def v_mul(a: float | list[float], b: float | list[float]) -> object:
+    return _pair(a, b, lambda x, y: x * y, "*")
 
 
-def v_div(a: object, b: object) -> object:
+def v_div(a: float | list[float], b: float | list[float]) -> object:
     if to_num(b) == 0.0:
-        raise ExprError("div() by zero")
-    return div(a, b)
+        # Both engines word it as the legacy engine's maths (AE 2026).
+        raise ExprError(LEGACY_NUMERIC_MSG)
+    return _pair(a, b, _js_div, "/")
 
 
-def v_dot(a: object, b: object) -> float:
+def v_dot(a: float | list[float], b: float | list[float]) -> float:
     x, y = _vec(a), _vec(b)
     return sum(x[i] * y[i] for i in range(min(len(x), len(y))))
 
 
-def vec3(v: object, fn: str) -> list[float]:
-    """An array of 2 or 3 numbers, z padded with 0. Scalars and other
-    lengths are errors (AE 2026, cross and lookAt)."""
-    if not isinstance(v, list) or not 2 <= len(v) <= 3:
-        raise ExprError(f"{fn}() needs arrays of 2 or 3 numbers")
+def is_vec23(v: object) -> TypeGuard[list[float]]:
+    """An array of 2 or 3 numbers, which cross and lookAt take."""
+    return isinstance(v, list) and 2 <= len(v) <= 3
+
+
+def vec3(v: list[float]) -> list[float]:
+    """`v` with z padded with 0."""
     return v + [0.0] * (3 - len(v))
 
 
-def v_cross(a: object, b: object) -> list[float]:
-    return _vec3_cross(vec3(a, "cross"), vec3(b, "cross"))
+def v_cross(a: list[float], b: list[float]) -> list[float]:
+    return _vec3_cross(vec3(a), vec3(b))
 
 
-def v_length(a: object, b: object = None) -> float:
+def v_length(a: float | list[float], b: float | list[float] | None = None) -> float:
     x = _vec(a)
     if b is not None:
         y = _vec(b)
@@ -305,7 +319,7 @@ def v_length(a: object, b: object = None) -> float:
     return math.sqrt(sum(c * c for c in x))
 
 
-def v_normalize(a: object) -> object:
+def v_normalize(a: float | list[float]) -> object:
     """A zero vector gives NaN, a scalar a scalar (AE 2026)."""
     x = _vec(a)
     n = math.sqrt(sum(c * c for c in x))
@@ -313,7 +327,9 @@ def v_normalize(a: object) -> object:
     return out if isinstance(a, list) else out[0]
 
 
-def clamp(v: object, lo: object, hi: object) -> object:
+def clamp(
+    v: float | list[float], lo: float | list[float], hi: float | list[float]
+) -> object:
     """Element-wise over the longest operand, scalars as 1-element arrays
     and every operand padded with 0. The two limits of an element are
     sorted (measured on AE 2026)."""
@@ -334,18 +350,22 @@ _HEX_DIGITS = re.compile(r"[0-9a-fA-F]+\Z")
 
 
 def hex_to_rgb(text: object) -> list[float]:
-    """White space trimmed, one `0x` then one `#` stripped. Up to six
-    digits read as RRGGBB, more as RRGGBBAA of the low 32 bits (AE 2026)."""
-    s = str(_unwrap(text)).strip()
+    """Only a string is read, white space trimmed, one `0x` then one `#`
+    stripped. Up to six digits read as RRGGBB, more as RRGGBBAA of the low
+    32 bits (AE 2026)."""
+    s = _unwrap(text)
+    if not isinstance(s, str):
+        raise BadArgumentError("Bad argument")
+    s = s.strip()
     if s[:2] in ("0x", "0X"):
         s = s[2:]
     if s[:1] == "#":
         s = s[1:]
     if not s:
-        # AE reads unspecified memory here, any colour will do.
+        # AE returns a colour that changes from run to run, any will do.
         return [0.0, 0.0, 0.0, 1.0]
     if not _HEX_DIGITS.match(s):
-        raise ExprError("hexToRgb() needs hex digits")
+        raise BadArgumentError("Bad argument")
     n = int(s, 16) & 0xFFFFFFFF
     if len(s) <= 6:
         n = (n << 8) | 255
@@ -353,47 +373,50 @@ def hex_to_rgb(text: object) -> list[float]:
 
 
 # ------------------------------------------------- result into a property
-def _result_element(x: object, legacy: bool) -> float:
-    """One number of an expression result. A one-element array stands for
-    its element (`[[0], 5]` is `[0, 5]`), a longer or empty one is an
-    error, `null` is 0 on the legacy engine only (AE 2026)."""
-    x = _unwrap(x)
-    while isinstance(x, list) and len(x) == 1:
-        x = _unwrap(x[0])
-    if isinstance(x, list):
-        raise ExprError("array result element is an array")
-    if x is None:
-        if legacy:
-            return 0.0
-        raise ExprError("array result element is null")
-    return to_num(x)
+def _result_number(x: object, legacy: bool) -> float:
+    """One number of an expression result. A property stands for its value
+    and a one-element array for its element (`[[0], 5]` is `[0, 5]`), `null`
+    is 0 on the legacy engine only (AE 2026)."""
+    v = _unwrap(x)
+    if v is not x and not (isinstance(v, (bool, list)) or is_num(v)):
+        # A text, path or marker property, named by its class.
+        raise ExprError(object_msg(getattr(x, "legacy_class", "")))
+    while isinstance(v, list) and len(v) == 1:
+        v = _unwrap(v[0])
+    if isinstance(v, list):
+        raise ExprError(ARRAY_PIECE_MSG)
+    if v is None and legacy:
+        return 0.0
+    if v is MISSING or v is None:
+        raise ExprError(UNDEFINED_MSG)
+    if not (isinstance(v, (bool, str)) or is_num(v)):
+        # A plain object is an Object to the legacy engine only.
+        plain_object = legacy and isinstance(v, dict)
+        raise ExprError(
+            object_msg("Object" if plain_object else getattr(v, "legacy_class", ""))
+        )
+    n = to_num(v)
+    if math.isnan(n) or math.isinf(n):
+        raise ExprError(LEGACY_NUMERIC_MSG if legacy else NUMERIC_MSG)
+    return n
 
 
 def coerce_result(value: object, dims: int, legacy: bool) -> list[float] | float:
     """What AE stores when an expression returns `value` on a property with
-    `dims` live dimensions (AE 2026: a scalar on a vector property is an
-    error, a short array too, a long one is truncated, `null` is 0 only on
-    the legacy engine)."""
-    value = _unwrap(value)
-    if value is None:
-        if legacy and dims == 1:
-            return 0.0
-        raise ExprError("expression result is null or undefined")
-    if isinstance(value, list) and dims == 1:
-        if len(value) != 1:
-            raise ExprError("expression result must be of dimension 1")
-        value = _result_element(value, legacy)
-    if isinstance(value, list):
-        # Two components on a three-component property keep its third.
-        if len(value) < dims and not (dims == 3 and len(value) == 2):
-            raise ExprError("array result shorter than the property")
-        out = [_result_element(x, legacy) for x in value[:dims]]
-        if any(math.isnan(x) or math.isinf(x) for x in out):
-            raise ExprError("array result is not finite")
-        return out
-    if dims != 1:
-        raise ExprError("scalar result on a vector property")
-    x = to_num(value)
-    if math.isnan(x) or math.isinf(x):
-        raise ExprError("result is not a finite number")
-    return x
+    `dims` live dimensions. The numbers are checked before the dimensions,
+    a scalar on a vector property and a short array are errors, a long one
+    is truncated (AE 2026)."""
+    unwrapped = _unwrap(value)
+    if isinstance(unwrapped, list):
+        if not unwrapped:
+            raise ExprError(UNDEFINED_MSG)
+        n = len(unwrapped)
+        out = [_result_number(x, legacy) for x in unwrapped][:dims]
+    else:
+        n = 1
+        out = [_result_number(value, legacy)]
+    # Two components on a three-component property keep its third.
+    short = n < dims and not (dims == 3 and n == 2)
+    if short or (dims == 1 and n > 1):
+        raise ExprError(dimension_msg(dims, n))
+    return out[0] if dims == 1 else out

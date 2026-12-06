@@ -107,7 +107,8 @@ def hls_fixed_to_rgb(h16: int, l16: int, s16: int) -> tuple[int, int, int]:
 
 
 def rgb_to_hsl(rgba: list[float]) -> list[float]:
-    """The expression global: `[h, s, l, a]`, hue as a fraction of a turn."""
+    """The expression global, `[h, s, l, a]` with the hue as a fraction of a
+    turn."""
     r, g, b = (_byte(c) for c in rgba[:3])
     a = rgba[3] if len(rgba) > 3 else 1.0
     h16, l16, s16 = rgb_to_hls_fixed(r, g, b)
@@ -121,7 +122,7 @@ def _unit(x: float) -> float:
 
 
 def hsl_to_rgb(hsla: list[float]) -> list[float]:
-    """The expression global: `[r, g, b, a]` from `[h, s, l, a]`."""
+    """The expression global, `[r, g, b, a]` from `[h, s, l, a]`."""
     h = _unit(hsla[0])
     s = _unit(hsla[1])
     light = _unit(hsla[2])
