@@ -195,6 +195,12 @@ class NodeEngine:
         for name in data["globals"]:
             if name not in spec["drop"]:
                 keep.append(name)
+        # AE's host classes, the members the profile's AE versions lack left out.
+        classes = {}
+        for name, cls in data["classes"].items():
+            drop = spec.get("class_drop", {}).get(name, [])
+            members = [m for m in cls["members"] if m not in drop]
+            classes[name] = {"parent": cls["parent"], "members": members}
         self._send(
             {
                 "op": "realm",
@@ -204,6 +210,7 @@ class NodeEngine:
                 "keep": keep,
                 "mask": spec["hide"],
                 "names": ctx.scope_names(),
+                "classes": classes,
             }
         )
         self._read()
@@ -310,8 +317,8 @@ class NodeEngine:
             raise bridge.unsupported
         if op == "result":
             return bridge.inp(m["value"])
-        # Some AE errors carry no type name.
+        # Some AE errors carry no type name, and the legacy engine prints none.
         text = m["message"]
-        if m["name"]:
+        if m["name"] and not ctx.legacy:
             text = f"{m['name']}: {text}"
         raise ExprError(text[:200])

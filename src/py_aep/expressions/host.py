@@ -2081,6 +2081,7 @@ class HStyle(HostObject):
     `replaceText` change what a Source Text result shows (AE 2026)."""
 
     js_type = "object"
+    legacy_class = "TextStyleProperty"
 
     def text(self) -> str:
         return "[object Object]"
