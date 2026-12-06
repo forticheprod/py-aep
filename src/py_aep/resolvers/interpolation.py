@@ -1789,26 +1789,6 @@ def interpolate_keyframes(
         if is_color and isinstance(v0, list) and isinstance(v1, list):
             return _interpolate_color(kf_left, kf_right, time, t0, t1, v0, v1)
         if isinstance(v0, list) and isinstance(v1, list):
-            # One stored ease for a multi-dimensional value means AE drives
-            # the whole value with a single progress rather than a bezier per
-            # dimension - a colour, whose speed has no per-channel meaning.
-            # Measured on AE 2026: the progress follows the INFLUENCES alone
-            # (handles at `(out/100, 0)` and `(1 - in/100, 1)`), reproducing
-            # five sampled colour segments to 4e-4, and the stored speed does
-            # not shape it. Interpolating per channel instead drove the
-            # unchanged channels out of gamut.
-            # `min`, not both: AE stores exactly one ease per side on a
-            # colour, but py's own key insertion can leave one side holding a
-            # per-channel list, and a single ease on either side still means
-            # one progress.
-            if min(len(kf_left.out_temporal_ease), len(kf_right.in_temporal_ease)) == 1:
-                progress = _get_bezier_easing(
-                    kf_left.out_temporal_ease[0].influence / 100.0,
-                    0.0,
-                    1.0 - kf_right.in_temporal_ease[0].influence / 100.0,
-                    1.0,
-                ).get((time - t0) / (t1 - t0))
-                return [v0[d] + (v1[d] - v0[d]) * progress for d in range(len(v0))]
             return _interpolate_numeric(kf_left, kf_right, time, inert_dimensions)
 
         if isinstance(v0, (int, float)) and isinstance(v1, (int, float)):

@@ -185,6 +185,19 @@ _PERCENT_MATCH_NAMES: set[str] = {
     "ADBE Mask Opacity",
 }
 
+# The Z a 3-D value reports while its layer ignores Z, a 2-D layer for the
+# transform, a layer without per-character 3D for a text animator (AE 2026).
+_LAYER_FLAT_Z: dict[str, float] = {
+    "ADBE Position": 0.0,
+    "ADBE Anchor Point": 0.0,
+    "ADBE Scale": 100.0,
+}
+_TEXT_FLAT_Z: dict[str, float] = {
+    "ADBE Text Position 3D": 0.0,
+    "ADBE Text Anchor Point 3D": 0.0,
+    "ADBE Text Scale 3D": 100.0,
+}
+
 _SEPARATION_LEADER = "ADBE Position"
 _SEPARATION_FOLLOWERS: list[str] = [
     "ADBE Position_0",
@@ -3367,22 +3380,31 @@ class Property(PropertyBase):
         )
         return cast("_ValueType", self._clamp_to_range(result))
 
-    def _mask_inert_z(self, value: Any) -> Any:
-        """Report a 2-D layer's Position / Anchor Point Z as 0.
+    def _flat_z(self) -> float | None:
+        """The Z this 3-D value reports while its layer ignores Z, else
+        `None`."""
+        name = self.match_name
+        layer = self._containing_layer
+        if name in _LAYER_FLAT_Z:
+            return None if layer.is_3d else _LAYER_FLAT_Z[name]
+        if name in _TEXT_FLAT_Z:
+            return None if layer.three_d_per_char else _TEXT_FLAT_Z[name]
+        return None
 
-        A 2-D layer ignores Z, and AE reports it as 0 in `value`,
-        `keyValue` and `valueAtTime` whatever is stored, while the stored Z
-        still counts in the motion path's length, so in its timing and ease
-        speeds (measured on AE 2026: a static [100, 120, 40] and keys at Z
-        40 / -30 on a 2-D layer read Z = 0 and keep the 40 in the file).
+    def _mask_inert_z(self, value: Any) -> Any:
+        """Report the Z a layer ignores as `_flat_z`.
+
+        AE reports it in `value`, `keyValue` and `valueAtTime` whatever is
+        stored, while the stored Z still counts in the motion path's
+        length, so in its timing and ease speeds (measured on AE 2026: a
+        static [100, 120, 40] and keys at Z 40 / -30 on a 2-D layer read
+        Z = 0 and keep the 40 in the file, a text animator's Scale keyed to
+        Z 130 without per-character 3D reads Z = 100).
         """
-        if (
-            isinstance(value, list)
-            and len(value) == 3
-            and self.match_name in ("ADBE Position", "ADBE Anchor Point")
-            and not self._containing_layer.is_3d
-        ):
-            return [value[0], value[1], 0.0]
+        if isinstance(value, list) and len(value) == 3:
+            z = self._flat_z()
+            if z is not None:
+                return [value[0], value[1], z]
         return value
 
     def _evaluated_layer_time(self, time: float) -> float:

@@ -711,6 +711,50 @@ class TestRoundtripThreeDPerChar:
         assert isinstance(layer2, AVLayer)
         assert layer2.three_d_per_char is False
 
+    def test_per_char_makes_the_layer_3d(self, tmp_path: Path) -> None:
+        """AE 2026 turns the 3D switch on with per-character 3D, and leaves
+        it on when per-character 3D goes off."""
+        project = parse_project_fresh(SAMPLES_DIR / "threeDPerChar_off.aep")
+        layer = get_first_layer(project)
+        assert isinstance(layer, AVLayer)
+        layer.three_d_layer = False
+
+        layer.three_d_per_char = True
+        assert layer.three_d_layer is True
+        assert layer.transform["ADBE Rotate Z"].name == "Z Rotation"
+        layer.three_d_per_char = False
+        assert layer.three_d_layer is True
+
+        out = tmp_path / "per_char_off.aep"
+        project.save(out)
+        layer2 = get_first_layer(parse_aep(out).project)
+        assert isinstance(layer2, AVLayer)
+        assert layer2.three_d_layer is True
+        assert layer2.three_d_per_char is False
+
+    def test_three_d_off_turns_per_char_off(self, tmp_path: Path) -> None:
+        """AE 2026 turns per-character 3D off with the 3D switch."""
+        project = parse_project_fresh(SAMPLES_DIR / "threeDPerChar_on.aep")
+        layer = get_first_layer(project)
+        assert isinstance(layer, AVLayer)
+
+        layer.three_d_layer = False
+        assert layer.three_d_per_char is False
+
+        out = tmp_path / "three_d_off.aep"
+        project.save(out)
+        layer2 = get_first_layer(parse_aep(out).project)
+        assert isinstance(layer2, AVLayer)
+        assert layer2.three_d_per_char is False
+
+    def test_per_char_needs_a_text_layer(self) -> None:
+        project = parse_project_fresh(SAMPLES_DIR / "avlayer_flags.aep")
+        layer = get_first_layer(project)
+        assert isinstance(layer, AVLayer)
+        assert layer.text is None
+        with pytest.raises(AttributeError, match="not a text layer"):
+            layer.three_d_per_char = True
+
 
 class TestRoundtripTrackMatteType:
     """Roundtrip tests for AVLayer.track_matte_type."""
