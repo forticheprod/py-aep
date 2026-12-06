@@ -69,7 +69,6 @@ def read_run(run_dir: Path, tag: str) -> dict | None:
         }
         if case.get("expressionError"):
             record["error"] = True
-            record["pre"] = list(case["preAll"])
         cases.append(record)
     return {"ae": data["ae"], "cases": cases}
 
@@ -131,8 +130,10 @@ def verdict(
                 return "fail", f"t={time} {e!r}"
             if case.get("error"):
                 # AE reports the error of one evaluation, a time where the
-                # expression yields a value still shows it.
-                if same(got, want) and not same(want, _strip(case["pre"][i])):
+                # expression yields a value still shows it. Once an error
+                # occurred, `preAll` reads as the result too, so it cannot
+                # tell the two apart.
+                if same(got, want):
                     continue
                 return "fail", f"t={time} {got!r}, AE failed"
             if same(got, want):

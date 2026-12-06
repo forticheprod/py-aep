@@ -83,34 +83,33 @@ def _gcd(a: int, b: int) -> int:
     return g
 
 
-def _reduce(num: int, den: int) -> tuple[int, int, bool]:
-    """`num/den` divided by their gcd, and whether it was more than 1."""
+def _reduce(num: int, den: int) -> tuple[int, int]:
+    """`num/den` divided by their gcd."""
     g = _gcd(abs(num), den)
-    if g == 1:
-        return num, den, False
-    return num // g, den // g, True
+    return num // g, den // g
 
 
 def _bits(x: int) -> int:
     return abs(x).bit_length()
 
 
+def _fits(x: int, xd: int, y: int, yd: int) -> bool:
+    """Whether `x * y` and `xd * yd` stay within 32 bits."""
+    return xd.bit_length() + yd.bit_length() <= 32 and _bits(x) + _bits(y) <= 31
+
+
 def _mul_ratio(an: int, ad: int, bn: int, bd: int) -> tuple[int, int]:
     """`an/ad * bn/bd` in 32-bit ratio arithmetic. Common factors are
     cancelled once, then a product that still overflows is taken from a
     double rounded to float32."""
-    x, xd, y, yd = an, ad, bn, bd
-    for first in (True, False):
-        if xd.bit_length() + yd.bit_length() <= 32 and _bits(x) + _bits(y) <= 31:
-            return x * y, xd * yd
-        if not first:
-            break
-        x, xd, r1 = _reduce(x, xd)
-        y, yd, r2 = _reduce(y, yd)
-        y, xd, r3 = _reduce(y, xd)
-        x, yd, r4 = _reduce(x, yd)
-        if not (r1 or r2 or r3 or r4):
-            break
+    if _fits(an, ad, bn, bd):
+        return an * bn, ad * bd
+    x, xd = _reduce(an, ad)
+    y, yd = _reduce(bn, bd)
+    y, xd = _reduce(y, xd)
+    x, yd = _reduce(x, yd)
+    if _fits(x, xd, y, yd):
+        return x * y, xd * yd
     r = Fraction(to_f4(an / ad * (bn / bd)))
     return r.numerator, r.denominator
 
@@ -136,7 +135,7 @@ def _frame_duration(fx: int) -> tuple[int, int]:
         num, den = 65536, fx
     else:
         num, den = 1000, round_double(fx / 65536.0 * 1000.0)
-    return _reduce(num, den)[:2]
+    return _reduce(num, den)
 
 
 def _base(fx: int) -> int:

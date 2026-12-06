@@ -211,18 +211,15 @@ def velocity_at_tick(keys: KeyList, ts: float, tu: int) -> list[float]:
     if KIT.HOLD in (k0.out_type, k1.in_type):
         return [0.0] * n
     dt = float(k1.time_units - k0.time_units) / ts
+    slope = [(b - a) / dt for a, b in zip(k0.value, k1.value)]
     if k0.out_type == KIT.LINEAR and k1.in_type == KIT.LINEAR:
-        return [(b - a) / dt for a, b in zip(k0.value, k1.value)]
+        return slope
     # At a key AE reports the key's own speed, the stored one on a BEZIER
     # side, the segment slope on a LINEAR side.
     if tu == k0.time_units:
-        if k0.out_type == KIT.BEZIER:
-            return list(k0.out_speed)
-        return [(b - a) / dt for a, b in zip(k0.value, k1.value)]
+        return list(k0.out_speed) if k0.out_type == KIT.BEZIER else slope
     if tu == k1.time_units:
-        if k1.in_type == KIT.BEZIER:
-            return list(k1.in_speed)
-        return [(b - a) / dt for a, b in zip(k0.value, k1.value)]
+        return list(k1.in_speed) if k1.in_type == KIT.BEZIER else slope
     x = float(tu - k0.time_units) / ts
     return [_deriv_from_x(_curve(k0, k1, d, dt), x) for d in range(n)]
 

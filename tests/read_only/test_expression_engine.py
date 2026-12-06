@@ -92,7 +92,7 @@ def test_crash_restarts(engine: NodeEngine) -> None:
     assert _run(engine, "2") == 2.0
 
 
-def test_python_error_in_host_call_restarts(
+def test_python_error_in_host_call_keeps_node(
     engine: NodeEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(self: host.EvalContext, name: str) -> object:
@@ -105,7 +105,7 @@ def test_python_error_in_host_call_restarts(
         _run(engine, "time")
     monkeypatch.undo()
     assert _run(engine, "4") == 4.0
-    assert engine.proc is not first
+    assert engine.proc is first
 
 
 def test_failed_starts_stop_trying() -> None:

@@ -256,7 +256,7 @@ _MASK_KIND = {
 def stream_id(components: list[str | int]) -> int:
     """The id AE mixes into the random seed for a property.
 
-    `components` is the stream path from the layer down: match names, with
+    `components` is the stream path from the layer down, match names with
     the children of indexed groups (masks, effects) given as 0-based ints.
     Masks and top-level effect parameters get arithmetic ids, a few
     well-known streams a fixed id, everything else the path hash.

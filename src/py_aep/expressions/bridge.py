@@ -6,8 +6,14 @@ import math
 import os
 from typing import TYPE_CHECKING
 
-from .host import MISSING, HostFn, HostObject, MissingMember, missing_member
-from .ops import ExprError
+from .host import (
+    MISSING,
+    HostFn,
+    HostObject,
+    MissingMember,
+    missing_member,
+)
+from .ops import ExprError, UnsupportedError
 
 if TYPE_CHECKING:
     from typing import Callable
@@ -36,6 +42,14 @@ class Bridge:
         self.ctx = ctx
         self.objs: dict[int, HostObject | HostFn] = {}
         self.ids: dict[int, int] = {}
+        # The first exception a host call raised that is not an expression
+        # error. The evaluation fails with it once it ends.
+        self.bug: Exception | None = None
+        # The first error for what py_aep cannot evaluate. The evaluation
+        # fails with it.
+        self.unsupported: UnsupportedError | None = None
+        # Methods by the object they were read off and their name.
+        self.methods: dict[tuple[int, str], HostFn] = {}
 
     def ref(self, obj: HostObject | HostFn) -> dict:
         key = id(obj)
@@ -99,19 +113,42 @@ class Bridge:
             # `in` reads a missing member as absent, a refused one as there.
             return {"__e": str(e), "__m": 1}
         except ExprError as e:
-            return {"__e": str(e)}
+            if isinstance(e, UnsupportedError) and self.unsupported is None:
+                self.unsupported = e
+            prefix = e.legacy_prefix if self.ctx.legacy else ""
+            return {"__e": prefix + str(e)}
+        except Exception as e:
+            self._note_bug(e)
+            return {"__e": "internal error"}
+
+    def _note_bug(self, e: Exception) -> None:
+        # A py_aep bug. Node lives on, and the evaluation fails with it.
+        if self.bug is None:
+            self.bug = e
 
     # entry points the JS side calls
     def get(self, hid: int, name: str) -> object:
-        # The members of a HostFn are not modelled.
-        return self._guard(lambda: self._member(self.objs[hid], name))  # ty: ignore[invalid-argument-type]
+        return self._guard(lambda: self._member(self.objs[hid], name))
 
     def text(self, hid: int) -> object:
         """The text of an object that has no value."""
-        return self._guard(lambda: self.objs[hid].text())
+        return self._guard(lambda: self._text(self.objs[hid]))
 
-    def _member(self, obj: HostObject, name: str) -> object:
-        v = obj.get(name)
+    def _text(self, obj: HostObject | HostFn) -> str:
+        if isinstance(obj, HostFn):
+            return obj.source(self.ctx.legacy)
+        return obj.text()
+
+    def _member(self, obj: HostObject | HostFn, name: str) -> object:
+        if isinstance(obj, HostFn):
+            v = obj.member(name, self.ctx.legacy)
+        else:
+            # A method read twice off one object is one function (AE 2026).
+            v = self.methods.get((id(obj), name))
+            if v is None:
+                v = _named(obj.get(name), name)
+                if isinstance(v, HostFn):
+                    self.methods[(id(obj), name)] = v
         # The JS side reads a missing member of a text property off its
         # string, and `value` of any object to turn it into a primitive.
         if (
@@ -124,14 +161,25 @@ class Bridge:
         return v
 
     def call(self, hid: int, args: list) -> object:
-        values = [self.inp(a) for a in args]
-        return self._guard(lambda: self.objs[hid].call(values))
+        return self._guard(lambda: self.objs[hid].call([self.inp(a) for a in args]))
 
     def scope_get(self, name: str) -> object:
-        return self._guard(lambda: self.ctx.lookup(name))
+        return self._guard(lambda: _named(self.ctx.lookup(name), name))
 
     def scope_has(self, name: str) -> bool:
-        return self.ctx.has(name)
+        # A name whose read fails is there. The read reports the failure, and
+        # a variable of that name shadows it.
+        try:
+            return self.ctx.has(name)
+        except ExprError:
+            return True
+        except Exception as e:
+            self._note_bug(e)
+            return True
 
-    def result(self, value: object) -> object:
-        return self.inp(value)
+
+def _named(value: object, name: str) -> object:
+    """`value`, a host function given the name it was read as."""
+    if isinstance(value, HostFn) and not value.name:
+        value.name = name
+    return value

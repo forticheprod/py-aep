@@ -59,23 +59,22 @@ def evaluate(prop: Property, time: float) -> _ValueType:
                 "name it in PY_AEP_NODE."
             )
         return None
-    layer = prop._containing_layer
-    comp = layer.containing_comp
-    where = f"{prop.name!r} of layer {layer.name!r} in comp {comp.name!r}"
+    comp = prop._containing_layer.containing_comp
     profile = profile_for(get_ae_version_major(prop))
+    prop.__dict__.pop("expression_error", None)
     try:
         result = evaluate_property(
             engine, prop, time, comp._project.expression_engine, profile=profile
         )
     except ExprError as e:
         prop.expression_error = str(e)
-        _log_once(prop, f"Expression on {where} failed. {e}")
+        _log_once(prop, f"Expression on {_where(prop)} failed. {e}")
         return None
     except Exception as e:
         # A py_aep bug, not an error in the expression.
-        _log_once(prop, f"Cannot evaluate the expression on {where}. {e!r}", True)
+        message = f"Cannot evaluate the expression on {_where(prop)}. {e!r}"
+        _log_once(prop, message, True)
         return None
-    prop.__dict__.pop("expression_error", None)
     if prop.property_value_type == PropertyValueType.TEXT_DOCUMENT:
         return _text_document(prop, time, cast("str", result))
     if isinstance(result, dict):
@@ -86,6 +85,12 @@ def evaluate(prop: Property, time: float) -> _ValueType:
             closed=result["closed"],
         )
     return cast("_ValueType", result)
+
+
+def _where(prop: Property) -> str:
+    layer = prop._containing_layer
+    comp = layer.containing_comp
+    return f"{prop.name!r} of layer {layer.name!r} in comp {comp.name!r}"
 
 
 def _log_once(prop: Property, message: str, bug: bool = False) -> None:

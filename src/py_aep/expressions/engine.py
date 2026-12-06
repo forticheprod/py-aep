@@ -284,9 +284,7 @@ class NodeEngine:
             while True:
                 m = self._read()
                 op = m["op"]
-                if op == "result":
-                    return bridge.result(m["value"])
-                if op == "error":
+                if op in ("result", "error"):
                     break
                 if op == "get":
                     value = bridge.get(m["hid"], m["name"])
@@ -304,6 +302,14 @@ class NodeEngine:
             # Node may wait for a reply that will not come.
             self._kill()
             raise
+        # A py_aep bug or what py_aep cannot evaluate fails the evaluation,
+        # even when the expression caught it.
+        if bridge.bug is not None:
+            raise bridge.bug
+        if bridge.unsupported is not None:
+            raise bridge.unsupported
+        if op == "result":
+            return bridge.inp(m["value"])
         # Some AE errors carry no type name.
         text = m["message"]
         if m["name"]:
