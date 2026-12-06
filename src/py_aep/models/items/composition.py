@@ -1765,7 +1765,19 @@ class CompItem(AVItem):
         source with audio.
         Read-only.
         """
-        return any(layer.has_audio for layer in self.av_layers)
+        # Each nested composition is read once, however often it is used.
+        seen: set[CompItem] = {self}
+        pending: list[CompItem] = [self]
+        while pending:
+            for layer in pending.pop().av_layers:
+                source = layer.source
+                if isinstance(source, CompItem):
+                    if source not in seen:
+                        seen.add(source)
+                        pending.append(source)
+                elif source is not None and source.has_audio:
+                    return True
+        return False
 
     @property
     def markers(self) -> list[MarkerValue]:
