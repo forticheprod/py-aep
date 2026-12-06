@@ -686,9 +686,8 @@ def parse_effect(
     effect_group._properties = properties
     for child in properties:
         child._parent_property = effect_group
-    for child in properties:
         if child.match_name == "ADBE Effect Built In Params":
-            name = MATCH_NAME_TO_AUTO_NAME[child.match_name]
+            name = MATCH_NAME_TO_AUTO_NAME["ADBE Effect Built In Params"]
         else:
             name = english.get(child.match_name, "")
         if name and child.name != name:
