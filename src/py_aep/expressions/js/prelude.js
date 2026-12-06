@@ -1,10 +1,13 @@
 // The expression runtime that runs in Node. It rewrites each expression (AE's
 // vector maths, the legacy engine's rules) and reaches the Python host through
 // __py_get(id, name), __py_call(id, args), __py_text(id), __py_scope_get(name)
-// and __py_scope_has(name), which node_host.js installs.
+// and __py_scope_has(name), which node_host.js passes to `__glue.install`.
+// It runs inside one function with acorn (see `js_sources`), so none of its
+// names is a global of the realm.
 // Host objects travel as {"__h": id} with what the host knows of them (__o
 // not callable, __f a host function, __t the type the legacy engine names),
 // undefined as {"__u": 1}, NaN and Infinity as {"__n": "NaN"}.
+var __py_get, __py_call, __py_text, __py_scope_get, __py_scope_has;
 var __cache = new Map();
 var __own = Object.prototype.hasOwnProperty;
 var __proxies = {};
@@ -107,6 +110,9 @@ function __proxy(ref) {
       if (k === '__ltype') return ref.__t;
       if (typeof k === 'symbol') {
         if (k === Symbol.toPrimitive) return function (hint) { return __prim(p, hint); };
+        // A host object is an "[object Object]" on the JavaScript engine,
+        // callable or not, and named by its class on the legacy one.
+        if (k === Symbol.toStringTag) return __legacy ? ref.__t : 'Object';
         return undefined;
       }
       var added = __addedOf(id);
@@ -114,6 +120,10 @@ function __proxy(ref) {
       if (k === 'valueOf') return function () { return __val(p); };
       if (k === 'toString') return function () { return String(__prim(p, 'string')); };
       if (k === 'prototype') return undefined;
+      if (k === 'constructor') {
+        var cls = __classOf(ref.__t);
+        if (cls) return cls;
+      }
       if (__own.call(members, k)) return members[k];
       var r = __decode(__py_get(id, String(k)));
       if (__isProxy(r)) members[k] = r;
@@ -157,6 +167,10 @@ function __proxy(ref) {
       var added = __addedOf(id);
       if (added) delete added[k];
       return true;
+    },
+    getPrototypeOf: function (t) {
+      var cls = __classOf(ref.__t);
+      return cls ? cls.prototype : Object.getPrototypeOf(t);
     },
     apply: function (t, thisArg, args) {
       var encoded = __encode(args);
@@ -485,7 +499,8 @@ function __lget(obj, key) {
   if (obj === Number && k === 'MIN_VALUE') return 2.2250738585072014e-308;
   return __lnative(obj[k]);
 }
-function __lfn(text) { return __aeError('Function ' + text + ' is undefined'); }
+// A ReferenceError, though the legacy engine prints no error's type (AE 2026).
+function __lfn(text) { return new ReferenceError('Function ' + text + ' is undefined'); }
 function __lcall(obj, key, text) {
   var f;
   try { f = __lget(obj, key); } catch (e) { if (e.__missing) throw __lfn(text); throw e; }
@@ -504,10 +519,12 @@ function __lcallId(name, get) {
 function __lcallSelf(f) { return Reflect.apply(f, f, Array.prototype.slice.call(arguments, 1)); }
 function __lnew(name, get) {
   var F;
+  // A missing name and a host class are a ReferenceError (AE 2026).
   try { F = get(); } catch (e) {
-    if (e.__missing || e instanceof ReferenceError) throw __aeError(name + ' does not have a constructor');
+    if (e.__missing || e instanceof ReferenceError) throw new ReferenceError(name + ' does not have a constructor');
     throw e;
   }
+  if (typeof F !== 'function' || __LCLASSES[F.name] === F) throw new ReferenceError(name + ' does not have a constructor');
   var args = Array.prototype.slice.call(arguments, 2);
   if (F === __LDateFn) return __ldateNew(args);
   return Reflect.construct(F === __LString ? String : F, args);
@@ -1194,9 +1211,11 @@ function __parse(src) {
 var __baseline = null;
 var __global = (function () { return this; })();
 // AE's global holds these host names (AE 2026), so `this.thisLayer` in a
-// plain function finds them.
+// plain function finds them. A `for in` over it lists thisLayer and
+// thisProperty only.
 ['thisComp', 'thisLayer', 'thisProperty', 'effect', 'value'].forEach(function (n) {
-  Object.defineProperty(__global, n, { get: function () { return __scope[n]; }, configurable: true });
+  var listed = n === 'thisLayer' || n === 'thisProperty';
+  Object.defineProperty(__global, n, { get: function () { return __scope[n]; }, enumerable: listed, configurable: true });
 });
 // The globals the expressions added, deleted and returned with their
 // descriptors. An expression evaluated inside another neither sees nor
@@ -1235,7 +1254,12 @@ function __ltext(r) {
     if (v === r || (typeof v !== 'number' && typeof v !== 'string' && typeof v !== 'boolean')) return r;
     r = v;
   }
-  return typeof r === 'number' || Array.isArray(r) ? __lstr(r) : r;
+  return typeof r === 'number' || Array.isArray(r) || __plainObject(r) ? __lstr(r) : r;
+}
+// An object a script made, which prints with its own toString, as `$`'s
+// "[Helper Object]" (AE 2026).
+function __plainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) && !__isProxy(v);
 }
 
 // `text` is true for a Source Text, whose result the legacy engine
@@ -1268,7 +1292,8 @@ function __evaluate(src, legacy, text) {
     }
     // A property result is read in Python, a text property on a numeric
     // property refused by its class.
-    return __encode(__legacy && text ? __ltext(__cv) : __cv);
+    if (__legacy && text) return __encode(__ltext(__cv));
+    return __encode(text && __plainObject(__cv) ? String(__cv) : __cv);
   } finally {
     __legacy = saved[0]; __has = saved[1]; __local = saved[2]; __added = saved[3];
     __topNames = saved[4]; __proxies = saved[5]; __noValue = saved[6]; __hostObjects = saved[7];
@@ -1276,3 +1301,83 @@ function __evaluate(src, legacy, text) {
     __putBack(aside);
   }
 }
+
+// ---- AE's host classes and `$` (AE 2026 and 2022) -------------------------
+// On the JavaScript engine each class is a global function no script can
+// call or construct, named "" and printed as native code. Its prototype
+// lists the class's members in AE's order and extends its parent's, and a
+// host object's prototype is its class's. The legacy engine's classes are
+// named functions that return undefined and cannot be constructed, without
+// a chain, and it has no Custom or TextStyleProperty.
+var __CLASSES = {}, __LCLASSES = {};
+var __NO_CREATE = 'The ::create static method has not been implemented for this class.';
+var __LEGACY_LESS = __set(['Custom', 'TextStyleProperty']);
+function __makeClasses(classes) {
+  var helper = Object.create(__helperProto());
+  Object.defineProperty(helper, 'global', { value: __global, writable: true, enumerable: true, configurable: true });
+  for (var name in classes) {
+    var c = classes[name];
+    var proto = Object.create(c.parent ? __CLASSES[c.parent].prototype : Object.prototype);
+    var target = function () { throw new Error(__NO_CREATE); };
+    Object.defineProperty(target, 'name', { value: '' });
+    target.prototype = proto;
+    var cls = new Proxy(target, {});
+    for (var i = 0; i < c.members.length; i++) {
+      var m = c.members[i];
+      Object.defineProperty(proto, m, { value: m === 'constructor' ? cls : undefined, writable: true, configurable: true });
+    }
+    __CLASSES[name] = cls;
+    Object.defineProperty(__global, name, { value: cls });
+    helper[name] = cls;
+    if (!__own.call(__LEGACY_LESS, name)) __LGLOBALS[name] = __legacyClass(name);
+  }
+  Object.defineProperty(__global, '$', { value: helper });
+  __LGLOBALS.$ = __legacyHelper();
+}
+function __helperProto() {
+  var ctor = function () {};
+  Object.defineProperty(ctor, 'name', { value: '' });
+  var proto = { log: function () {}, evalFile: function () {}, toString: function () { return '[Helper Object]'; } };
+  Object.defineProperty(proto, 'constructor', { value: ctor, writable: true, configurable: true });
+  Object.defineProperty(proto, 'engineName', { value: 'torq/napi' });
+  return proto;
+}
+function __legacyClass(name) {
+  var f = function () {};
+  Object.defineProperty(f, 'name', { value: name });
+  f.toString = function () { return '\rfunction ' + name + '() {\r    [native code]\r}\r'; };
+  __LCLASSES[name] = f;
+  return f;
+}
+// The legacy engine's `$`, ExtendScript's, with the members whose value AE
+// shows on every machine.
+function __legacyHelper() {
+  var helper = {
+    version: '4.5.6', build: '80.1060872', global: __global, level: 0, fileName: '', line: 1,
+    hiresTimer: 0, engineName: ''
+  };
+  var fns = { evalFile: 1, write: 1, writeln: 1, sleep: 1 };
+  for (var k in fns) Object.defineProperty(helper, k, { value: function () {} });
+  Object.defineProperty(helper, 'toString', { value: function () { return '[Helper Object]'; } });
+  return helper;
+}
+// The class of a host object, its type name.
+function __classOf(type) {
+  var classes = __legacy ? __LCLASSES : __CLASSES;
+  return __own.call(classes, type) ? classes[type] : null;
+}
+
+// What node_host.js reaches, the one name the realm's own scripts can see
+// and `Object.getOwnPropertyNames(globalThis)` does not list.
+var __glue = {
+  install: function (py, ecma, names, classes) {
+    __py_get = py.get; __py_call = py.call; __py_text = py.text;
+    __py_scope_get = py.scopeGet; __py_scope_has = py.scopeHas;
+    __ecmaVersion = ecma;
+    for (var i = 0; i < names.length; i++) __HOST_NAMES[names[i]] = true;
+    __makeClasses(classes);
+  },
+  // The evaluation node_host.js runs next, `src`, `legacy` and `text`.
+  args: null,
+  run: function () { return __evaluate(__glue.args.src, __glue.args.legacy, __glue.args.text); }
+};

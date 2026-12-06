@@ -30,10 +30,17 @@ def _read(path: str) -> str:
 
 
 def js_sources() -> list[str]:
-    """acorn (UMD) and the prelude, in order."""
+    """acorn and the prelude as one script, in a function whose names stay
+    out of the realm's globals. Only `__glue` is a name of the realm, and a
+    lexical one, which AE's list of globals does not show (AE 2026). acorn
+    takes its CommonJS branch into a local `module`."""
     return [
-        _read(os.path.join(_VENDOR, "acorn.js")),
-        _read(os.path.join(JS_DIR, "prelude.js")),
+        "const __glue = (function () {\n"
+        "var exports = {}, module = { exports: exports };\n"
+        + _read(os.path.join(_VENDOR, "acorn.js"))
+        + "\nvar acorn = module.exports;\n"
+        + _read(os.path.join(JS_DIR, "prelude.js"))
+        + "\nreturn __glue;\n})();\n"
     ]
 
 

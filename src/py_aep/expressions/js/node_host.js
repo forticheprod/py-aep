@@ -19,16 +19,16 @@ var decoder = new StringDecoder('utf8');
 var pending = '';
 var buf = BufferRef.alloc(65536);
 var realms = {};
-var run = new vm.Script('__evaluate(__args.src, __args.legacy, __args.text)');
+var run = new vm.Script('__glue.run()');
 
-// Leaves the realm with AE's globals and the prelude's `__` names only, and
-// removes the built-ins AE's V8 does not have yet. Runs in the realm.
+// Leaves the realm with AE's globals only, and removes the built-ins AE's V8
+// does not have yet. Runs in the realm.
 function restrict(names, keep, mask) {
   var allowed = {};
   for (var i = 0; i < keep.length; i++) allowed[keep[i]] = 1;
   for (var j = 0; j < names.length; j++) {
     var n = names[j];
-    if (allowed[n] || n.slice(0, 2) === '__') continue;
+    if (allowed[n]) continue;
     try { delete globalThis[n]; } catch (e) {}
   }
   for (var k = 0; k < mask.length; k++) {
@@ -42,29 +42,30 @@ function restrict(names, keep, mask) {
 }
 
 // The host calls, which run in the realm. A reply is parsed there, so its
-// arrays and objects are the realm's own.
-function glue(request) {
+// arrays and objects are the realm's own. Returns the prelude's `__glue`.
+function glue(request, ecma, names, classes) {
   var parse = JSON.parse;
-  globalThis.__py_get = function (hid, name) { return parse(request({ op: 'get', hid: hid, name: name })); };
-  globalThis.__py_call = function (hid, args) { return parse(request({ op: 'call', hid: hid, args: args })); };
-  globalThis.__py_text = function (hid) { return parse(request({ op: 'text', hid: hid })); };
-  globalThis.__py_scope_get = function (name) { return parse(request({ op: 'scope_get', name: name })); };
-  globalThis.__py_scope_has = function (name) { return parse(request({ op: 'scope_has', name: name })); };
+  __glue.install({
+    get: function (hid, name) { return parse(request({ op: 'get', hid: hid, name: name })); },
+    call: function (hid, args) { return parse(request({ op: 'call', hid: hid, args: args })); },
+    text: function (hid) { return parse(request({ op: 'text', hid: hid })); },
+    scopeGet: function (name) { return parse(request({ op: 'scope_get', name: name })); },
+    scopeHas: function (name) { return parse(request({ op: 'scope_has', name: name })); }
+  }, ecma, names, classes);
   // AE's global prints as "[object Object]" and its console has `log` only.
   try { delete globalThis[Symbol.toStringTag]; } catch (e) {}
   globalThis.console = { log: function () {} };
+  return __glue;
 }
 
 function makeRealm(m) {
-  var realm = vm.createContext(vm.constants.DONT_CONTEXTIFY);
-  // The realm's own globals, before the prelude adds its names.
-  var names = Object.getOwnPropertyNames(realm);
-  for (var k = 0; k < m.sources.length; k++) vm.runInContext(m.sources[k], realm);
-  realm.__ecmaVersion = m.ecma;
-  for (var i = 0; i < m.names.length; i++) realm.__HOST_NAMES[m.names[i]] = true;
-  vm.runInContext('(' + restrict + ')', realm)(names, m.keep, m.mask);
-  vm.runInContext('(' + glue + ')', realm)(request);
-  return realm;
+  var context = vm.createContext(vm.constants.DONT_CONTEXTIFY);
+  // The realm's own globals, before the prelude runs.
+  var names = Object.getOwnPropertyNames(context);
+  for (var k = 0; k < m.sources.length; k++) vm.runInContext(m.sources[k], context);
+  vm.runInContext('(' + restrict + ')', context)(names, m.keep, m.mask);
+  var hostGlue = vm.runInContext('(' + glue + ')', context)(request, m.ecma, m.names, m.classes);
+  return { context: context, glue: hostGlue };
 }
 
 function readLine() {
@@ -100,11 +101,11 @@ var depth = 0;
 function handle(m) {
   if (m.op === 'eval') {
     var realm = realms[m.profile];
-    realm.__args = m;
+    realm.glue.args = m;
     var options = depth === 0 ? { timeout: BACKSTOP } : undefined;
     depth++;
     try {
-      send({ op: 'result', value: run.runInContext(realm, options) });
+      send({ op: 'result', value: run.runInContext(realm.context, options) });
     } catch (e) {
       // An empty name is an AE error worded without a type.
       var name = e && typeof e.name === 'string' ? e.name : 'Error';

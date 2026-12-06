@@ -12,6 +12,174 @@
     "eval", "globalThis", "isFinite", "isNaN", "parseFloat", "parseInt", "undefined",
     "unescape"
   ],
+  "classes": {
+    "Comp": {
+      "parent": null,
+      "members": [
+        "constructor", "layer", "layerByComment", "toString", "activeCamera", "width",
+        "height", "numLayers", "duration", "frameDuration", "bgColor", "displayStartTime",
+        "shutterAngle", "shutterPhase", "pixelAspect", "name", "marker", "ntscDropFrame"
+      ]
+    },
+    "Footage": {
+      "parent": null,
+      "members": [
+        "constructor", "dataKeyValues", "dataKeyTimes", "dataKeyCount", "dataValue",
+        "toString", "width", "height", "duration", "frameDuration", "ntscDropFrame",
+        "pixelAspect", "name", "sourceText", "sourceData"
+      ]
+    },
+    "Group": {
+      "parent": null,
+      "members": [
+        "constructor", "active", "enabled", "propertyIndex", "name", "numProperties",
+        "toString", "propertyGroup"
+      ]
+    },
+    "Layer": {
+      "parent": "Group",
+      "members": [
+        "constructor", "comp", "footage", "posterizeTime", "add", "sub", "mul", "div",
+        "clamp", "length", "dot", "normalize", "cross", "lookAt", "timeToFrames",
+        "framesToTime", "timeToTimecode", "timeToFeetAndFrames", "timeToNTSCTimecode",
+        "timeToCurrentFormat", "seedRandom", "random", "gaussRandom", "noise",
+        "degreesToRadians", "radiansToDegrees", "linear", "ease", "easeIn", "easeOut",
+        "rgbToHsl", "hslToRgb", "hexToRgb", "sampleImage", "effect", "mask",
+        "sourceRectAtTime", "sourceTime", "toComp", "fromComp", "toWorld", "fromWorld",
+        "toCompVec", "fromCompVec", "toWorldVec", "fromWorldVec", "fromCompToSurface",
+        "toString", "source", "parent", "thisComp", "thisProject", "time", "anchorPoint",
+        "colorDepth", "position", "scale", "rotation", "rotationZ", "opacity",
+        "audioLevels", "timeRemap", "marker", "rotationX", "rotationY", "castsShadows",
+        "lightTransmission", "acceptsShadows", "acceptsLights", "ambient", "diffuse",
+        "specularIntensity", "specularShininess", "specular", "shininess", "metal",
+        "orientation", "width", "height", "index", "hasParent", "inPoint", "outPoint",
+        "startTime", "hasVideo", "hasAudio", "active", "audioActive", "name"
+      ]
+    },
+    "Camera": {
+      "parent": "Layer",
+      "members": [
+        "constructor", "pointOfInterest", "zoom", "depthOfField", "focusDistance",
+        "aperture", "blurLevel", "irisShape", "irisRotation", "irisRoundness",
+        "irisAspectRatio", "irisDiffractionFringe", "highlightGain", "highlightThreshold",
+        "highlightSaturation", "active", "source", "effect", "mask", "width", "height",
+        "anchorPoint", "scale", "opacity", "audioLevels", "timeRemap", "castsShadows",
+        "lightTransmission", "acceptsShadows", "acceptsLights", "ambient", "diffuse",
+        "specularIntensity", "specular", "specularShininess", "shininess", "metal"
+      ]
+    },
+    "Light": {
+      "parent": "Layer",
+      "members": [
+        "constructor", "pointOfInterest", "intensity", "color", "coneAngle", "coneFeather",
+        "shadowDarkness", "shadowDiffusion", "source", "effect", "mask", "width", "height",
+        "anchorPoint", "scale", "opacity", "audioLevels", "timeRemap", "lightTransmission",
+        "acceptsShadows", "acceptsLights", "ambient", "diffuse", "specularIntensity",
+        "specular", "specularShininess", "shininess", "metal"
+      ]
+    },
+    "Effect": {
+      "parent": "Group",
+      "members": [
+        "constructor", "active", "param"
+      ]
+    },
+    "Mask": {
+      "parent": "Group",
+      "members": [
+        "constructor", "maskPath", "path", "maskOpacity", "opacity", "maskFeather",
+        "feather", "maskExpansion", "expansion", "invert"
+      ]
+    },
+    "Property": {
+      "parent": null,
+      "members": [
+        "0", "1", "2", "3", "constructor", "dimensions", "active", "enabled",
+        "propertyIndex", "name", "value", "velocity", "speed", "numKeys", "toString",
+        "values", "propertyGroup", "valueOf", "valueAtTime", "velocityAtTime",
+        "speedAtTime", "wiggle", "temporalWiggle", "smooth", "loopIn", "loopOut",
+        "loopInDuration", "loopOutDuration", "key", "nearestKey", "previousKey", "nextKey",
+        "text", "items", "textAtTime"
+      ]
+    },
+    "PathProperty": {
+      "parent": "Property",
+      "members": [
+        "constructor", "points", "inTangents", "outTangents", "isClosed", "pointOnPath",
+        "normalOnPath", "tangentOnPath", "createPath", "velocity", "velocityAtTime",
+        "speedAtTime", "wiggle", "temporalWiggle", "smooth", "loopIn", "loopOut",
+        "loopInDuration", "loopOutDuration"
+      ]
+    },
+    "TextProperty": {
+      "parent": "Property",
+      "members": [
+        "constructor", "value", "length", "toString", "valueOf", "valueAtTime", "charAt",
+        "charCodeAt", "concat", "endsWith", "fromCharCode", "includes", "indexOf",
+        "lastIndexOf", "localeCompare", "match", "repeat", "replace", "search", "slice",
+        "split", "startsWith", "substr", "substring", "toLocaleLowerCase",
+        "toLocaleUpperCase", "toLowerCase", "toUpperCase", "trim", "style", "getStyleAt",
+        "createStyle", "isVerticalText", "isHorizontalText", "isPointText",
+        "isParagraphText", "velocity", "velocityAtTime", "speed", "speedAtTime", "wiggle",
+        "temporalWiggle", "smooth", "loopIn", "loopOut", "loopInDuration",
+        "loopOutDuration"
+      ]
+    },
+    "TextStyleProperty": {
+      "parent": null,
+      "members": [
+        "constructor", "fontSize", "setFontSize", "font", "setFont", "setText",
+        "isFauxBold", "setFauxBold", "isFauxItalic", "setFauxItalic", "isAllCaps",
+        "setAllCaps", "isSmallCaps", "setSmallCaps", "tracking", "setTracking", "leading",
+        "setLeading", "autoLeading", "setAutoLeading", "baselineShift", "setBaselineShift",
+        "applyFill", "setApplyFill", "fillColor", "setFillColor", "applyStroke",
+        "setApplyStroke", "strokeColor", "setStrokeColor", "strokeWidth", "setStrokeWidth",
+        "tsume", "setTsume", "verticalScaling", "setVerticalScaling", "horizontalScaling",
+        "setHorizontalScaling", "isLigature", "setLigature", "lineJoin", "setLineJoin",
+        "baselineOption", "setBaselineOption", "digitSet", "setDigitSet",
+        "baselineDirection", "setBaselineDirection", "kerningType", "setKerningType",
+        "kerning", "setKerning", "replaceText", "justification", "setJustification",
+        "leftMargin", "setLeftMargin", "rightMargin", "setRightMargin", "firstLineIndent",
+        "setFirstLineIndent", "spaceBefore", "setSpaceBefore", "spaceAfter",
+        "setSpaceAfter", "isEveryLineComposer", "setEveryLineComposer", "isHangingRoman",
+        "setHangingRoman", "leadingType", "setLeadingType", "direction", "setDirection",
+        "velocity", "velocityAtTime", "speed", "speedAtTime", "wiggle", "temporalWiggle",
+        "smooth", "loopIn", "loopOut", "loopInDuration", "loopOutDuration"
+      ]
+    },
+    "MarkerProperty": {
+      "parent": "Property",
+      "members": [
+        "constructor", "key"
+      ]
+    },
+    "Key": {
+      "parent": null,
+      "members": [
+        "0", "1", "2", "3", "constructor", "values", "valueOf", "toString", "dimensions",
+        "time", "index", "label", "value"
+      ]
+    },
+    "MarkerKey": {
+      "parent": "Key",
+      "members": [
+        "constructor", "values", "dimensions", "comment", "chapter", "url", "frameTarget",
+        "protectedRegion", "eventCuePoint", "cuePointName", "duration", "parameters"
+      ]
+    },
+    "Custom": {
+      "parent": null,
+      "members": [
+        "constructor", "toString"
+      ]
+    },
+    "Project": {
+      "parent": null,
+      "members": [
+        "constructor", "toString", "fullPath", "linearBlending", "bitsPerChannel"
+      ]
+    }
+  },
   "profiles": {
     "js25": {
       "ecma": 2024,
@@ -31,6 +199,29 @@
     "js22": {
       "ecma": 2022,
       "drop": ["Iterator"],
+      "class_drop": {
+        "Property": [
+          "previousKey", "nextKey", "text", "items", "textAtTime"
+        ],
+        "TextProperty": [
+          "isVerticalText", "isHorizontalText", "isPointText", "isParagraphText"
+        ],
+        "TextStyleProperty": [
+          "tsume", "setTsume", "verticalScaling", "setVerticalScaling",
+          "horizontalScaling", "setHorizontalScaling", "isLigature", "setLigature",
+          "lineJoin", "setLineJoin", "baselineOption", "setBaselineOption", "digitSet",
+          "setDigitSet", "baselineDirection", "setBaselineDirection", "kerningType",
+          "setKerningType", "kerning", "setKerning", "replaceText", "justification",
+          "setJustification", "leftMargin", "setLeftMargin", "rightMargin",
+          "setRightMargin", "firstLineIndent", "setFirstLineIndent", "spaceBefore",
+          "setSpaceBefore", "spaceAfter", "setSpaceAfter", "isEveryLineComposer",
+          "setEveryLineComposer", "isHangingRoman", "setHangingRoman", "leadingType",
+          "setLeadingType", "direction", "setDirection"
+        ],
+        "Key": [
+          "label"
+        ]
+      },
       "hide": [
         "Promise.withResolvers", "Promise.try", "Array.fromAsync",
         "Set.prototype.union", "Set.prototype.intersection", "Set.prototype.difference",
