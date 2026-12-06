@@ -38,6 +38,8 @@ function __encode(v) {
     if (v !== v) return { __n: 'NaN' };
     if (v === Infinity) return { __n: 'Infinity' };
     if (v === -Infinity) return { __n: '-Infinity' };
+    // JSON writes -0 as 0, and the sign seeds seedRandom (AE 2026).
+    if (v === 0 && 1 / v < 0) return { __n: '-0' };
     return v;
   }
   if (v === null || typeof v !== 'object') {
@@ -83,7 +85,8 @@ function __prim(p, hint) {
   return v !== null && typeof v === 'object' ? String(v) : v;
 }
 // Members an expression adds to a host object, by host id. AE keeps them on
-// a layer or a property, not on a comp (AE 2026).
+// a layer or a property, not on a comp, and finds them again where the same
+// read gives the same object, as below (AE 2026).
 var __added = {};
 function __addedOf(id) { return __own.call(__added, id) ? __added[id] : null; }
 
@@ -93,8 +96,10 @@ function __proxy(ref) {
   var id = ref.__h, plain = ref.__o === 1;
   // Most AE objects are callable (`thisLayer("Opacity")`), a comp is not.
   var target = plain ? {} : function () {};
-  // A method read once stays the same function, read again without asking.
-  var methods = {};
+  // A member read twice is the same object, so is a call made twice with
+  // the same arguments on the JavaScript engine, not on the legacy one
+  // (AE 2026, members added to `transform`, `layer("A")`, `key(1)`).
+  var members = {}, calls = {};
   var p = new Proxy(target, {
     get: function (t, k) {
       if (k === '__hid') return id;
@@ -109,9 +114,9 @@ function __proxy(ref) {
       if (k === 'valueOf') return function () { return __val(p); };
       if (k === 'toString') return function () { return String(__prim(p, 'string')); };
       if (k === 'prototype') return undefined;
-      if (__own.call(methods, k)) return methods[k];
+      if (__own.call(members, k)) return members[k];
       var r = __decode(__py_get(id, String(k)));
-      if (__isProxy(r) && r.__fn) methods[k] = r;
+      if (__isProxy(r)) members[k] = r;
       // A host function has a function's `call`, `apply` and `bind` (AE 2026,
       // JavaScript engine).
       if (r === undefined && ref.__f === 1 && !__legacy && __own.call(__FN_MEMBERS, k)) return Function.prototype[k];
@@ -139,16 +144,27 @@ function __proxy(ref) {
     },
     set: function (t, k, v) {
       // A set of an existing member is ignored, and so is a new member of
-      // a comp, which the legacy engine keeps (AE 2026).
-      if ((ref.__t === 'Comp' && !__legacy) || typeof k === 'symbol') return true;
+      // a comp or a footage item on the JavaScript engine (AE 2026).
+      var item = ref.__t === 'Comp' || ref.__t === 'Footage';
+      if ((item && !__legacy) || typeof k === 'symbol') return true;
       var exists = false;
       try { exists = __decode(__py_get(id, String(k))) !== undefined; } catch (e) {}
       if (exists) return true;
       (__addedOf(id) || (__added[id] = {}))[k] = v;
       return true;
     },
+    deleteProperty: function (t, k) {
+      var added = __addedOf(id);
+      if (added) delete added[k];
+      return true;
+    },
     apply: function (t, thisArg, args) {
-      return __decode(__py_call(id, __encode(args)));
+      var encoded = __encode(args);
+      var key = __legacy ? null : JSON.stringify(encoded);
+      if (key !== null && __own.call(calls, key)) return calls[key];
+      var r = __decode(__py_call(id, encoded));
+      if (key !== null && __isProxy(r)) calls[key] = r;
+      return r;
     }
   });
   return p;
@@ -162,6 +178,7 @@ function __proxy(ref) {
 var __HOST_NAMES = {};
 var __has = {};
 var __local = {};
+var __hostObjects = {};
 // The legacy engine's own top-level names, which live in the evaluation's
 // function scope rather than in this one.
 var __topNames = {};
@@ -187,7 +204,11 @@ var __scope = new Proxy({}, {
     if (__own.call(__local, k)) return __local[k];
     if (__legacy && __own.call(__LGLOBALS, k)) return __LGLOBALS[k];
     if (__legacy && !__hostHas(k)) throw __missing(k, 'global');
-    return __decode(__py_scope_get(String(k)));
+    // A host name read twice is the same object, as a member is.
+    if (__own.call(__hostObjects, k)) return __hostObjects[k];
+    var r = __decode(__py_scope_get(String(k)));
+    if (__isProxy(r)) __hostObjects[k] = r;
+    return r;
   },
   set: function (t, k, v) {
     // The legacy engine ignores a set of a host name, `thisComp` or
@@ -1226,7 +1247,7 @@ function __evaluate(src, legacy, text) {
     for (var i = 0; i < names.length; i++) __baseline[names[i]] = Object.getOwnPropertyDescriptor(__global, names[i]);
   }
   // One expression can evaluate another (a property that carries one).
-  var saved = [__legacy, __has, __local, __added, __topNames, __proxies, __noValue];
+  var saved = [__legacy, __has, __local, __added, __topNames, __proxies, __noValue, __hostObjects];
   var aside = __takeAdded();
   __legacy = legacy === true;
   __has = Object.create(__HOST_NAMES);
@@ -1236,6 +1257,7 @@ function __evaluate(src, legacy, text) {
   __added = {};
   __proxies = {};
   __noValue = {};
+  __hostObjects = {};
   try {
     // Only `__` names here. The scope answers for every other one.
     var __entry = __rewrite(src);
@@ -1249,7 +1271,7 @@ function __evaluate(src, legacy, text) {
     return __encode(__legacy && text ? __ltext(__cv) : __cv);
   } finally {
     __legacy = saved[0]; __has = saved[1]; __local = saved[2]; __added = saved[3];
-    __topNames = saved[4]; __proxies = saved[5]; __noValue = saved[6];
+    __topNames = saved[4]; __proxies = saved[5]; __noValue = saved[6]; __hostObjects = saved[7];
     __takeAdded();
     __putBack(aside);
   }
