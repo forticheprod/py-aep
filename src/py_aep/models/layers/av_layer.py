@@ -107,6 +107,15 @@ def _validate_collapse_transformation(value: bool, obj: AVLayer) -> None:
         )
 
 
+def _validate_three_d_per_char(value: bool, obj: AVLayer) -> None:
+    validate_bool(value)
+    if obj._ldta.layer_type != LayerType.TEXT:
+        raise AttributeError(
+            f"Can not set three_d_per_char on layer {obj.name!r} because it is "
+            "not a text layer."
+        )
+
+
 class AVLayer(Layer):
     """
     The `AVLayer` object provides an interface to those layers that contain
@@ -219,7 +228,8 @@ class AVLayer(Layer):
     )
     """`True` if this layer is a 3D layer. Read / Write.
 
-    Setting it leaves [environment_layer][] as it is (After Effects 2026)."""
+    Setting it leaves [environment_layer][] as it is, turning it off turns
+    [three_d_per_char][] off (After Effects 2026)."""
 
     @property
     def is_3d(self) -> bool:
@@ -248,10 +258,15 @@ class AVLayer(Layer):
     three_d_per_char = ChunkField.bool(
         "_ldta",
         "three_d_per_char",
+        validate=_validate_three_d_per_char,
+        post_set="_on_three_d_per_char_set",
     )
     """`True` if this layer has the Enable Per-character 3D switch set,
     allowing its characters to be animated off the plane of the text
-    layer. Applies only to text layers. Read / Write."""
+    layer. Applies only to text layers. Read / Write.
+
+    Setting it makes the layer 3D, turning it off leaves the layer 3D
+    (After Effects 2026)."""
 
     _source_id = ChunkField[int]("_ldta", "source_id")
     """The ID of the source item for this layer. 0 for a text layer. Read-only."""
@@ -364,6 +379,13 @@ class AVLayer(Layer):
         # toggled, and normalizes a 2-D layer's dead Scale Z to 100 in the
         # chunk on either side of it - so the setter always writes through.
         apply_dimensionality_naming(self, reset_scale_z=True)
+        if not self._ldta.three_d_layer:
+            self._ldta.three_d_per_char = False
+
+    def _on_three_d_per_char_set(self) -> None:
+        if self._ldta.three_d_per_char and not self._ldta.three_d_layer:
+            # Through the 3-D switch, with all a toggle does.
+            self.three_d_layer = True
 
     @property
     def _matte_layer_id(self) -> int:
