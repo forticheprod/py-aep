@@ -95,9 +95,12 @@ class Bridge:
             if "__u" in v:
                 return MISSING
             if "__n" in v:
-                return {"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf}[
-                    v["__n"]
-                ]
+                return {
+                    "NaN": math.nan,
+                    "Infinity": math.inf,
+                    "-Infinity": -math.inf,
+                    "-0": -0.0,
+                }[v["__n"]]
             return {k: self.inp(x) for k, x in v.items()}
         if isinstance(v, list):
             return [self.inp(x) for x in v]

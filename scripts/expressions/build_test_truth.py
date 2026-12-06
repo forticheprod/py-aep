@@ -25,7 +25,7 @@ import json
 import re
 from pathlib import Path
 
-from score import read_comps, read_run, verdict
+from score import SETS, read_comps, read_run, verdict
 
 from py_aep.expressions.engine import get_engine
 
@@ -33,42 +33,6 @@ REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "samples" / "expressions" / "probe.aep"
 OUT = REPO / "tests" / "data" / "expression_truth.json.gz"
 
-# Set folder, and how to cut it.
-SETS = {
-    "ae_truth_syntax": None,
-    "ae_truth_semantics": None,
-    "ae_truth_native_member": None,
-    "ae_truth_missing_member": None,
-    "ae_truth_missing_member2": None,
-    "ae_truth_missing_member3": None,
-    "ae_truth_missing_member4": None,
-    "ae_truth_legacy_this": None,
-    "ae_truth_host_assign": None,
-    "ae_truth_host_assign2": None,
-    "ae_truth_bare_read/b1": None,
-    "ae_truth_bare_read/b2": None,
-    "ae_truth_bare_read/b23": None,
-    "ae_truth_bare_read/b3": None,
-    "ae_truth_bare_read/b5": None,
-    "ae_truth_bare_read/b6": None,
-    "ae_truth_v8version": None,
-    "ae_truth_p18": None,
-    "ae_truth_p6": None,
-    "ae_truth_p7": None,
-    "ae_truth": "times",
-    "ae_truth_p4": "times",
-    "ae_truth_fuzz": "members",
-    "ae_truth_fuzz2": "members",
-    "ae_truth_fuzz_smoke": "members",
-    "ae_truth_p5": "members",
-    "ae_truth_p18_ae2022": None,
-    "ae_truth_ver/ae2018": None,
-    "ae_truth_ver/ae2022": None,
-    "ae_truth_ver/ae2023": None,
-    "ae_truth_ver/ae2024": None,
-    "ae_truth_ver/ae2025": None,
-    "ae_truth_ver/ae2026": None,
-}
 # Results that follow the machine, time zone and locale (Date, Intl) and the
 # installed fonts (a text layer's sourceRectAtTime).
 MACHINE = re.compile(r"Date|toLocale|Intl|sourceRectAtTime")
