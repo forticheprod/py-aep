@@ -18,6 +18,7 @@ from py_aep.binary.chunk import ListChunk
 from py_aep.binary.utils import filter_by_list_type
 from py_aep.enums import GuideOrientationType, ShadowMapResolution
 from py_aep.models.items.composition import CompItem
+from py_aep.models.items.footage import FootageItem
 from py_aep.models.properties.property import Property
 
 SAMPLES_DIR = Path(__file__).parent.parent.parent / "samples" / "models" / "composition"
@@ -34,6 +35,39 @@ FOOTAGE_SAMPLES_DIR = (
 EG_SAMPLES_DIR = (
     Path(__file__).parent.parent.parent / "samples" / "models" / "essential_graphics"
 )
+
+
+class TestHasAudio:
+    """Tests for CompItem.has_audio."""
+
+    def test_reads_each_nested_comp_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        project = parse_project_fresh(FOOTAGE_SAMPLES_DIR / "no_audio.aep")
+        with_audio = next(f for f in project.footages if f.name == "mov_23_976.mov")
+        silent = next(
+            f for f in project.footages if f.name == "mov_23_976_no_audio.mov"
+        )
+        root = project.root_folder
+        inner = root.add_comp("C0", 100, 100, 1.0, 1.0, 24.0)
+        inner.add(silent)
+        comp = inner
+        # Each level uses the one below three times.
+        for depth in range(1, 8):
+            outer = root.add_comp(f"C{depth}", 100, 100, 1.0, 1.0, 24.0)
+            for _ in range(3):
+                outer.add(comp)
+            comp = outer
+        reads: list[FootageItem] = []
+        has_audio = FootageItem.has_audio
+
+        def counted(item: FootageItem) -> bool:
+            reads.append(item)
+            return has_audio.fget(item)
+
+        monkeypatch.setattr(FootageItem, "has_audio", property(counted))
+        assert comp.has_audio is False
+        assert reads == [silent]
+        inner.add(with_audio)
+        assert comp.has_audio is True
 
 
 class TestRoundtripRenderer:
