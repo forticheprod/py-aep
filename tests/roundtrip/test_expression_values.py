@@ -729,6 +729,88 @@ def test_audio_levels_expression_value_is_the_stored_value(comp_f: CompItem) -> 
 
 
 @needs_node
+def test_audio_levels_velocity_swaps_the_channels(comp_f: CompItem) -> None:
+    levels = _prop(comp_f, "FZ", "ADBE Audio Group", "ADBE Audio Levels")
+    levels.set_value_at_time(1, [0, 0])
+    levels.set_value_at_time(3, [10, 20])
+    # AE 2026 gives [5, 10] and [0, 10].
+    assert _run(levels, "velocityAtTime(time)", _JS, 2.0) == pytest.approx([5, 10])
+    got = _run(levels, "[velocityAtTime(time)[0], 0]", _JS, 2.0)
+    assert got == pytest.approx([0, 10])
+
+
+@needs_node
+def test_flat_position_moves_at_its_stored_3d_rate(comp_f: CompItem) -> None:
+    position = _prop(comp_f, *_POSITION)
+    position.set_value_at_time(1, [0, 0, 0])
+    position.set_value_at_time(3, [10, 20, 30])
+    # AE 2026, the X and Y direction at the rate along the stored Z.
+    got = _run(position, "velocityAtTime(time)", _JS, 2.0)
+    assert got == pytest.approx([8.364586803314394, 16.729173606628787, 0.0])
+    got = _run(position, "[speedAtTime(time), 0]", _JS, 2.0)
+    assert got == pytest.approx([18.70378469590865, 0.0, 0.0])
+
+
+@needs_node
+def test_flat_z_only_motion_keeps_its_speed(comp_f: CompItem) -> None:
+    position = _prop(comp_f, *_POSITION)
+    position.set_value_at_time(1, [100, 100, 0])
+    position.set_value_at_time(3, [100, 100, 30])
+    got = _run(position, "[speedAtTime(time), 0]", _JS, 2.0)
+    assert got == pytest.approx([14.996389909239952, 0.0, 0.0])
+
+
+@needs_node
+@pytest.mark.parametrize("ae_engine", [_JS, _ES])
+def test_two_value_result_sets_z(comp_f: CompItem, ae_engine: str) -> None:
+    # AE 2026 whatever the stored Z, on a 2-D or a 3-D layer.
+    assert _run(_prop(comp_f, *_CAMERA), "[50, 60]", ae_engine) == [50.0, 60.0, 0.0]
+    scale = _prop(comp_f, "FZ", "ADBE Transform Group", "ADBE Scale")
+    assert _run(scale, "[50, 60]", ae_engine) == [50.0, 60.0, 100.0]
+
+
+@needs_node
+def test_text_animator_3d_value_ignores_z(comp_f: CompItem) -> None:
+    layer = comp_f.layer(name="FZT")
+    animators = layer["ADBE Text Properties"]["ADBE Text Animators"]
+    animator = cast("PropertyGroup", animators.add_property("ADBE Text Animator"))
+    group = cast("PropertyGroup", animator["ADBE Text Animator Properties"])
+    scale = cast("Property", group.add_property("ADBE Text Scale 3D"))
+    scale.set_value_at_time(1, [100, 100, 100])
+    scale.set_value_at_time(3, [110, 120, 130])
+    # AE 2026 without per-character 3D, on a 2-D or a 3-D layer.
+    assert scale.value_at_time(2) == pytest.approx([105, 110, 100])
+    assert _run(scale, "[50, 60, 70]", _JS, 2.0) == [50.0, 60.0, 100.0]
+    assert _run(scale, "value[2]", _JS, 2.0) == f"E:{_UNDEFINED}"
+    layer.three_d_per_char = True
+    assert scale.value_at_time(2) == pytest.approx([105, 110, 115])
+    assert _run(scale, "[50, 60]", _JS, 2.0) == [50.0, 60.0, 100.0]
+
+
+@needs_node
+def test_expression_selector_amount_ignores_its_expression(comp_f: CompItem) -> None:
+    layer = comp_f.layer(name="FZT")
+    animators = layer["ADBE Text Properties"]["ADBE Text Animators"]
+    animator = cast("PropertyGroup", animators.add_property("ADBE Text Animator"))
+    selectors = cast("PropertyGroup", animator["ADBE Text Selectors"])
+    selector = cast(
+        "PropertyGroup", selectors.add_property("ADBE Text Expressible Selector")
+    )
+    amount = cast("Property", selector["ADBE Text Expressible Amount"])
+    # AE 2026 reports the Amount itself, with no error.
+    assert _run(amount, "[10, 20, 30]", _JS) == [100.0, 100.0, 100.0]
+    assert _run(amount, "time * 10", _JS) == [100.0, 100.0, 100.0]
+    amount.set_value_at_time(1, [0, 0, 0])
+    amount.set_value_at_time(3, [50, 60, 70])
+    rotation = _prop(comp_f, "FZT", "ADBE Transform Group", "ADBE Rotate Z")
+    reader = "text.animator(1).selector(1).amount.velocity[0]"
+    assert _run(rotation, reader, _JS, 2.0) == pytest.approx(25.0)
+    # Read from elsewhere, an Amount with an expression stands still.
+    amount.expression = "[10, 20, 30]"
+    assert _run(rotation, reader, _JS, 2.0) == 0.0
+
+
+@needs_node
 def test_changed_builtin_does_not_reach_the_next_evaluation(comp_f: CompItem) -> None:
     opacity = _prop(comp_f, *_OPACITY)
     assert _run(opacity, "Math = 5; 1", _JS) == 1.0
