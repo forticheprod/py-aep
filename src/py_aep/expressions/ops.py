@@ -415,7 +415,7 @@ def coerce_result(value: object, dims: int, legacy: bool) -> list[float] | float
     else:
         n = 1
         out = [_result_number(value, legacy)]
-    # Two components on a three-component property keep its third.
+    # A three-component property takes two components too.
     short = n < dims and not (dims == 3 and n == 2)
     if short or (dims == 1 and n > 1):
         raise ExprError(dimension_msg(dims, n))

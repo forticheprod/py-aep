@@ -253,6 +253,7 @@ def _held_time(t: float) -> float:
 
 
 _SEPARATED_DIMENSIONS = ("ADBE Position_0", "ADBE Position_1", "ADBE Position_2")
+_SCALES = ("ADBE Scale", "ADBE Text Scale 3D")
 
 
 def stream_components(prop: Property) -> list:
@@ -287,19 +288,29 @@ def plain(value: object) -> object:
 
 
 def live_dims(prop: Property, value: object) -> int:
-    """Dimensions an expression result must supply. A 2-D layer's
-    position, anchor and scale take 2 of their 3 stored components."""
+    """Dimensions an expression result must supply. A value whose Z the
+    layer ignores takes 2 of its 3 stored components."""
     if not isinstance(value, list):
         return 1
     n = len(value)
-    if n == 3 and prop.match_name in (
-        "ADBE Position",
-        "ADBE Anchor Point",
-        "ADBE Scale",
-    ):
-        if not prop._containing_layer.is_3d:
-            return 2
+    if n == 3 and prop._flat_z() is not None:
+        return 2
     return n
+
+
+def flat_velocity(prop: Property, vel: list) -> tuple[list, float | None]:
+    """A motion path's velocity where the layer ignores Z, its X and Y
+    scaled to the rate along the stored 3-D path, and that rate. The rate
+    is `None` where Z counts or does not move (AE 2026)."""
+    if len(vel) != 3 or vel[2] == 0.0:
+        return vel, None
+    if not prop._has_motion_path or prop._flat_z() is None:
+        return vel, None
+    speed = math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2])
+    flat = math.hypot(vel[0], vel[1])
+    if flat == 0.0:
+        return [0.0, 0.0, 0.0], speed
+    return [vel[0] * speed / flat, vel[1] * speed / flat, 0.0], speed
 
 
 def finish_result(
@@ -334,6 +345,9 @@ def finish_result(
         vals = coerced if isinstance(coerced, list) else [coerced]
         for i in range(min(dims, len(vals))):
             out[i] = vals[i]
+        if len(vals) == 2 and len(out) == 3:
+            # A two-value result sets Z to 0, a scale's to 100 (AE 2026).
+            out[2] = 100.0 if prop.match_name in _SCALES else 0.0
         clamped = prop._clamp_to_range(out)
         if prop._color and len(clamped) == 4:
             # A colour's alpha stays within [0, 1] (AE 2026).
@@ -396,14 +410,21 @@ def _fixed_range(prop: Property) -> tuple[float, float, float | None] | None:
     return vmin, vmax, (100.0 / (vmax - vmin)) if prop._displays_percent else None
 
 
-def nice_forward(prop: Property, value: object) -> object:
-    """A stream value as the expression sees it."""
+def swap_channels(prop: Property, value: object) -> object:
+    """Audio Levels' two channels in the order expressions read and write
+    them, the reverse of the stream's (AE 2026)."""
     if (
         prop.match_name == "ADBE Audio Levels"
         and isinstance(value, list)
         and len(value) >= 2
     ):
-        value = [value[1], value[0]] + value[2:]
+        return [value[1], value[0]] + value[2:]
+    return value
+
+
+def nice_forward(prop: Property, value: object) -> object:
+    """A stream value as the expression sees it."""
+    value = swap_channels(prop, value)
     rng = _fixed_range(prop)
     if rng is not None and rng[2] is not None and isinstance(value, (int, float)):
         return (value - rng[0]) * rng[2]
@@ -424,13 +445,7 @@ def expression_units(prop: Property, value: object) -> object:
 def nice_reverse(prop: Property, value: object) -> object:
     """An expression result as the stream stores it. A checkbox, popup or
     integer slider rounds half up into its range (AE 2026, both engines)."""
-    if (
-        prop.match_name == "ADBE Audio Levels"
-        and isinstance(value, list)
-        and len(value) >= 2
-    ):
-        # The channels `nice_forward` swapped.
-        return [value[1], value[0]] + value[2:]
+    value = swap_channels(prop, value)
     control = prop._property_control_type
     if isinstance(value, (int, float)):
         if control == PropertyControlType.BOOLEAN:
@@ -471,6 +486,10 @@ def _evaluate(
 ) -> object:
     """`evaluate_property` inside the evaluations of `active`, the
     properties whose expressions are already running."""
+    if prop.match_name == "ADBE Text Expressible Amount":
+        # AE reports the Expression Selector's own Amount, whatever its
+        # expression gives (AE 2026).
+        return prop.value_at_time(time)
     legacy = run.legacy
     text = prop.expression if expr is None else expr
     if not text:
@@ -643,7 +662,7 @@ class EvalContext:
         """The stream's stored value at layer tick `tu`, as a list."""
         if ae_keys.supported(prop):
             return ae_keys.value_at_tick(self._keys(prop), ts, tu)
-        v = prop._mask_inert_z(prop._keyed_value_at(tu / ts))
+        v = prop._keyed_value_at(tu / ts)
         return list(v) if isinstance(v, list) else [v]
 
     def pre_value(self, prop: Property, t: float) -> object:
@@ -681,8 +700,12 @@ class EvalContext:
         speed = None
         if prop is self.prop and prop.keyframes:
             tu, ts = ae_keys.tick(prop, t)
-            return self.velocity_at_tick(prop, tu, ts), None
+            return self.velocity_at_tick(prop, tu, ts)
         if prop.expression_enabled and prop is not self.prop:
+            if prop.match_name == "ADBE Text Expressible Amount":
+                # An Expression Selector's Amount with an expression stands
+                # still (AE 2026).
+                return [0.0] * len(cast("list", plain(prop._own_value()))), None
             ts = float(self.tb)
             tu = ae_time.snap_tick(t, ts)
 
@@ -697,6 +720,7 @@ class EvalContext:
             # Where the expression fails, the stream's own velocity (AE 2026).
         if prop._has_motion_path and prop.keyframes:
             vel, speed = ae_keys.spatial_velocity(prop, t)
+            vel, _ = flat_velocity(prop, vel)
         elif ae_keys.supported(prop) and prop.keyframes:
             tu, ts = ae_keys.tick(prop, t)
             raw = ae_keys.velocity_at_tick(self._keys(prop), ts, tu)
@@ -705,21 +729,23 @@ class EvalContext:
             # An unkeyed stream stands still.
             return [0.0] * live_dims(prop, plain(prop._own_value())), None
         # Two components on a 2-D layer, like the value.
-        vel = vel[: live_dims(prop, vel)]
+        vel = cast("list", swap_channels(prop, vel[: live_dims(prop, vel)]))
         return [nice_forward(prop, x) for x in vel], speed
 
-    def velocity_at_tick(self, prop: Property, tu: int, ts: float) -> list:
+    def velocity_at_tick(
+        self, prop: Property, tu: int, ts: float
+    ) -> tuple[list, float | None]:
         """The one-tick forward difference of `prop`'s own values at layer
         tick `tu`, in expression units: the velocity of the stream being
-        evaluated."""
+        evaluated. The speed as in `velocity`."""
         raw = ae_keys.forward_difference(
             lambda k: self.raw_value_at_tick(prop, k, ts), tu, ts
         )
         # Stored units for a stream ae_keys reads, display units otherwise.
         factor = prop._speed_factor if ae_keys.supported(prop) else 1.0
-        vel = [x * factor for x in raw]
-        vel = vel[: live_dims(prop, vel)]
-        return [nice_forward(prop, x) for x in vel]
+        vel, speed = flat_velocity(prop, [x * factor for x in raw])
+        vel = cast("list", swap_channels(prop, vel[: live_dims(prop, vel)]))
+        return [nice_forward(prop, x) for x in vel], speed
 
     def wiggle_seed(self) -> float:
         if self.random_seed is not None:
@@ -3144,7 +3170,7 @@ class HProp(HostObject):
                 # 0.001 s of layer ticks inside the edge key, whatever the
                 # stretch (AE 2026: 25 ticks at 24576, 49 at 49152).
                 k = ae_time.snap_tick(0.001, ts)
-                vel = self.ctx.velocity_at_tick(
+                vel, _ = self.ctx.velocity_at_tick(
                     self.prop, edge + k if loop_in else edge - k, ts
                 )
             else:
