@@ -818,6 +818,39 @@ def test_changed_builtin_does_not_reach_the_next_evaluation(comp_f: CompItem) ->
 
 
 @needs_node
+@pytest.mark.parametrize(
+    ("text", "fields"),
+    [
+        ("2020-01-15", "1920, 7, 11"),
+        ("2020/01/15 10:30", "1920, 7, 11, 10, 30"),
+        ("2020-01-01T12:34:56Z", "1906, 7, 12, 12, 34, 56"),
+        ("1999-12-31", "2097, 6, 12"),
+        ("2020-12-15", "2083, 3, 12"),
+        ("2020-13-01", "2069, 3, 13"),
+        ("31/12/2020", "2022, 6, 12"),
+        ("1/2/20", "1920, 0, 2"),
+        ("Jan 1 20", "1920, 0, 1"),
+        ("5", "1970, 0, 5"),
+        ("99", "1999, 0, 1"),
+        ("2020", "2020, 0, 1"),
+        ("x", "1970, 0, 1"),
+        ("2020-01", None),
+        ("Jan 1 2020 10:00:00.5", None),
+        ("2020-01-01T12:34:56.789Z", None),
+        ("2020-01-01T00:00:00+02:00", None),
+        ("+002020-01-01", None),
+    ],
+)
+def test_legacy_date_text(comp_f: CompItem, text: str, fields: str | None) -> None:
+    # Against a local time, so the check holds in any time zone.
+    expr = f'"" + Date.parse("{text}")'
+    if fields is not None:
+        expr = f'"" + (Date.parse("{text}") - new Date({fields}).getTime())'
+    want = "NaN" if fields is None else "0"
+    assert _run(_prop(comp_f, *_TEXT), expr, _ES) == want
+
+
+@needs_node
 def test_path_rates_are_not_evaluated(comp_f: CompItem) -> None:
     expr = '"" + thisComp.layer("FMSK").mask(1).maskPath.velocity'
     text = _prop(comp_f, *_TEXT)

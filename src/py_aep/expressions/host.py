@@ -9,6 +9,7 @@ null, list for an array, MISSING for undefined) or host objects.
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import math
@@ -497,6 +498,10 @@ def _evaluate(
         text = "value"
     ctx = EvalContext(prop, time, run, active + (prop,))
     raw = run.engine.evaluate(text, ctx)
+    if not legacy and isinstance(raw, HProp) and raw.ctx is not ctx:
+        # The JavaScript engine reads a property result at the evaluation's
+        # time, one in a layer's source composition too (AE 2026 and 2022).
+        raw = raw.value_at(ctx.time)
     if prop.property_value_type == PVT.TEXT_DOCUMENT:
         if isinstance(raw, HStyle):
             return raw.text_of(cast("str", ctx.pre_value(prop, ctx.time)))
@@ -589,6 +594,15 @@ class EvalContext:
         if self._rng is None:
             self._rng = core.ExprRandom.seeded(self.layer_id, self.sid, self.time, 0.0)
         return self._rng
+
+    def at(self, time: float) -> EvalContext:
+        """This evaluation at another composition time, the time a layer's
+        source composition is read at."""
+        other = copy.copy(self)
+        other.time = time
+        other._rng = None
+        other._key_cache = {}
+        return other
 
     def scope_names(self) -> list[str]:
         """The names the scope holds in every evaluation."""
@@ -1640,7 +1654,9 @@ class HLayer(HostObject):
             if source is None:
                 raise ExprError("this layer has no source")
             if hasattr(source, "layers"):
-                return HComp(ctx, source)
+                # Its layers read at the layer's source time (AE 2026 and
+                # 2022, a time-remapped precomp).
+                return HComp(ctx.at(self._source_time()), source)
             return HSource(ctx, source)
         if name == "propertyIndex":
             raise MethodArgsError("propertyIndex can’t be used on this Property")

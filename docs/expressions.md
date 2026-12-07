@@ -90,8 +90,9 @@ Node.
 
 Known differences from After Effects.
 
-- ExtendScript's own regular expression engine, `toFixed` rounding and Date
-  quirks are not reproduced, nor the Legacy engine's handling of `const`.
+- ExtendScript's own regular expression engine and `toFixed` rounding are not
+  reproduced, only the regular expression syntax it refuses and a few of its
+  results.
 - `sampleImage()` and JSON footage data are not available.
 - The style a Source Text expression sets is dropped, only its text is kept.
 
