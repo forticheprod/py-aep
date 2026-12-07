@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from ..resolvers.transform import _vec3_cross
 
 if TYPE_CHECKING:
-    from typing import Callable
+    from typing import Callable, Iterable
 
     from typing_extensions import TypeGuard
 
@@ -288,9 +288,18 @@ def v_div(a: float | list[float], b: float | list[float]) -> object:
     return _pair(a, b, _js_div, "/")
 
 
+def total(values: Iterable[float]) -> float:
+    """`values` added left to right, as AE adds them. Python's `sum` of
+    floats compensates the rounding from Python 3.12 on."""
+    result = 0.0
+    for value in values:
+        result += value
+    return result
+
+
 def v_dot(a: float | list[float], b: float | list[float]) -> float:
     x, y = _vec(a), _vec(b)
-    return sum(x[i] * y[i] for i in range(min(len(x), len(y))))
+    return total(x[i] * y[i] for i in range(min(len(x), len(y))))
 
 
 def is_vec23(v: object) -> TypeGuard[list[float]]:
@@ -316,13 +325,13 @@ def v_length(a: float | list[float], b: float | list[float] | None = None) -> fl
             (x[i] if i < len(x) else 0.0) - (y[i] if i < len(y) else 0.0)
             for i in range(n)
         ]
-    return math.sqrt(sum(c * c for c in x))
+    return math.sqrt(total(c * c for c in x))
 
 
 def v_normalize(a: float | list[float]) -> object:
     """A zero vector gives NaN, a scalar a scalar (AE 2026)."""
     x = _vec(a)
-    n = math.sqrt(sum(c * c for c in x))
+    n = math.sqrt(total(c * c for c in x))
     out = [_js_div(c, n) for c in x]
     return out if isinstance(a, list) else out[0]
 
