@@ -371,6 +371,14 @@ def _path_value(value: object, prop: Property) -> object:
     return value
 
 
+def is_path(prop: Property) -> bool:
+    """Whether `prop` holds a path, a paint stroke's Path too, which
+    ExtendScript types as a custom value (AE 2026)."""
+    return (
+        prop.property_value_type == PVT.SHAPE or prop.match_name == "ADBE Paint Shape"
+    )
+
+
 def mask_size(prop: Property) -> tuple[float, float] | None:
     """The mask space size of a mask path's layer, 0 x 0 for a shape path
     (AE 2026 recentres a path assigned between the two), else `None`."""
@@ -2723,7 +2731,7 @@ class HProp(HostObject):
         value_type = self.prop.property_value_type
         if value_type == PVT.TEXT_DOCUMENT:
             return "TextProperty"
-        if value_type == PVT.SHAPE:
+        if is_path(self.prop):
             return "PathProperty"
         if value_type == PVT.MARKER:
             return "MarkerProperty"
@@ -2784,7 +2792,7 @@ class HProp(HostObject):
         ):
             # A text property has no noise, loop or rate members (AE 2026).
             return MISSING
-        if p.property_value_type == PVT.SHAPE and name in _PATH_RATES:
+        if is_path(p) and name in _PATH_RATES:
             if name == "velocity" and self.ctx.legacy:
                 # The legacy engine's path has no velocity (AE 2026).
                 return MISSING
@@ -2835,7 +2843,7 @@ class HProp(HostObject):
                 return _grid16(getattr(shape, _PATH_FIELDS[name]))
 
             return HostFn(member)
-        if p.property_value_type == PVT.SHAPE:
+        if is_path(p):
             if name in ("pointOnPath", "tangentOnPath", "normalOnPath"):
                 return HostFn(lambda pct=ABSENT, t=ABSENT: self._on_path(name, pct, t))
             if name == "createPath":
