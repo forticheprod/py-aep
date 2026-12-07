@@ -851,6 +851,35 @@ def test_legacy_date_text(comp_f: CompItem, text: str, fields: str | None) -> No
 
 
 @needs_node
+@pytest.mark.parametrize(
+    ("expr", "want"),
+    [
+        ("pointOnPath(0.49)", [98.0054132515173, 0.0]),
+        # Within 0.1 % of a segment's end, the end.
+        ("pointOnPath(0.4995)", [100.0, 0.0]),
+        ("pointOnPath(0.50005)", [100.0, 0.0033041138911163188]),
+        ("pointOnPath(0.999)", [100.0, 99.80723597112471]),
+        ("pointOnPath(0.9999)", [100.0, 100.0]),
+        ("pointOnPath(0.25)", [50.000000000000014, 0.0]),
+        ("tangentOnPath(0.5)", [0.0, 1.0]),
+    ],
+)
+def test_path_walk_matches_after_effects(
+    comp_f: CompItem, expr: str, want: list[float]
+) -> None:
+    # The values AE 2026 reports for the same open path on a 400 x 400 solid.
+    layer = comp_f.layer(name="FZ")
+    mask = cast(
+        "PropertyGroup", layer["ADBE Mask Parade"].add_property("ADBE Mask Atom")
+    )
+    mask["ADBE Mask Shape"].value = Shape([[0, 0], [100, 0], [100, 100]], closed=False)
+    reader = _prop(comp_f, *_SCALAR)
+    for k in (0, 1):
+        got = _run(reader, f'thisComp.layer("FZ").mask(1).maskPath.{expr}[{k}]', _JS)
+        assert got == want[k]
+
+
+@needs_node
 def test_path_rates_are_not_evaluated(comp_f: CompItem) -> None:
     expr = '"" + thisComp.layer("FMSK").mask(1).maskPath.velocity'
     text = _prop(comp_f, *_TEXT)
