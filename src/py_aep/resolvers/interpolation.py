@@ -36,7 +36,7 @@ from py_aep.resolvers.roto_bezier import (
     to_absolute,
     to_relative,
 )
-from py_aep.resolvers.transform import _euler_xyz
+from py_aep.resolvers.transform import _DEG2RAD, _RAD2DEG, Mat4, _turn
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -1255,7 +1255,8 @@ def _single_progress(
     t0: float,
     t1: float,
 ) -> float:
-    """The eased 0-1 parameter AE drives a path or Orientation segment with.
+    """The eased 0-1 parameter AE drives a path segment with, see
+    `_orientation_progress` for an Orientation.
 
     These values have no scalar magnitude for a speed to be a rate OF, so
     a stored ease speed is dimensionless: 1 means the chord slope, which
@@ -1286,65 +1287,155 @@ def _single_progress(
     return easing.get(x) if easing is not None else x
 
 
-def _axis_quaternion(axis: int, degrees: float) -> tuple[float, float, float, float]:
-    """A rotation of `degrees` about axis 0 (X), 1 (Y) or 2 (Z)."""
-    half = math.radians(degrees) / 2.0
-    parts = [0.0, 0.0, 0.0, math.cos(half)]
-    parts[axis] = math.sin(half)
-    return (parts[0], parts[1], parts[2], parts[3])
+def _orientation_progress(kf_left: Keyframe, kf_right: Keyframe, time: float) -> float:
+    """The 0-1 parameter AE blends an Orientation segment by (AE 2026).
+
+    It is a distance along the segment over its length, the length being
+    the span in seconds. LINEAR on both sides it is the share of the span's
+    ticks gone. Otherwise it comes off one cubic in (seconds, distance), a
+    stored speed being the slope of the progress, 1 for the chord, and the
+    handles of a BEZIER side on each end kept within the length.
+    """
+    timebase = kf_left._timebase
+    span = kf_right.time_units - kf_left.time_units
+    ticks = math.floor(time * timebase + 0.5) - kf_left.time_units
+    length = float(span) / timebase
+    bezier = KeyframeInterpolationType.BEZIER
+    out_bezier = kf_left.out_interpolation_type == bezier
+    in_bezier = kf_right.in_interpolation_type == bezier
+    if not out_bezier and not in_bezier:
+        return float(ticks) / float(span) * length / length
+    out_side = None
+    if out_bezier:
+        out_side = kf_left.out_temporal_ease[0]._stored(1.0)
+    in_side = None
+    if in_bezier:
+        in_side = kf_right.in_temporal_ease[0]._stored(1.0)
+    p1, p2 = _value_handles(out_side, in_side, 0.0, length, length)
+    if out_side is not None and in_side is not None:
+        if p2[1] < 0.0:
+            p2 = ((p2[0] - length) * (length / (length - p2[1])) + length, 0.0)
+        if length < p1[1]:
+            p1 = (p1[0] * (length / p1[1]), length)
+    curve = [(0.0, 0.0), p1, p2, (length, length)]
+    u = _t_on_axis(curve, 0, float(ticks) / timebase)
+    return _cubic_1d(0.0, p1[1], p2[1], length, u) / length
 
 
-def _quaternion_multiply(
-    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
-) -> tuple[float, float, float, float]:
-    ax, ay, az, aw = a
-    bx, by, bz, bw = b
-    return (
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    )
+def _wrapped(degrees: float) -> float:
+    """`degrees` taken into [0, 360)."""
+    turn = math.fmod(degrees, 360.0)
+    return turn + 360.0 if turn < 0.0 else turn
 
 
 def euler_to_quaternion(angles: list[float]) -> tuple[float, float, float, float]:
-    """Orientation angles in degrees as a quaternion.
+    """Orientation angles in degrees as a quaternion `(x, y, z, w)`.
 
-    Uses AE's own composition order, `Rx . Ry . Rz` - the same one
-    `build_local_matrix` applies an Orientation with.
+    As After Effects takes it (AE 2026): each angle wrapped into [0, 360),
+    the turns about X, Y then Z that `build_local_matrix` applies an
+    Orientation with, and that matrix read as a quaternion in AE's
+    transposed layout.
     """
-    q = (0.0, 0.0, 0.0, 1.0)
-    for axis, angle in enumerate(angles[:3]):
-        q = _quaternion_multiply(q, _axis_quaternion(axis, angle))
-    return q
+    turns = [_wrapped(angle) * _DEG2RAD for angle in angles[:3]]
+    m = _turn(Mat4.identity(), turns)
+    a = [m[k % 4][k // 4] for k in range(16)]
+    trace = a[0] + a[5] + a[10]
+    if 0.0 < trace:
+        s = math.sqrt(trace + 1.0)
+        f = 0.5 / s
+        return ((a[6] - a[9]) * f, (a[8] - a[2]) * f, (a[1] - a[4]) * f, s * 0.5)
+    # The largest diagonal term decides which component to take first.
+    i = 1 if a[0] < a[5] else 0
+    if a[i * 5] < a[10]:
+        i = 2
+    j = (i + 1) % 3
+    k = (j + 1) % 3
+    s = math.sqrt((a[i * 5] - (a[k * 5] + a[j * 5])) + 1.0)
+    f = 0.5 / s
+    q = [0.0, 0.0, 0.0, 0.0]
+    q[i] = s * 0.5
+    q[j] = (a[i + j * 4] + a[j + i * 4]) * f
+    q[k] = (a[i + k * 4] + a[k + i * 4]) * f
+    q[3] = (a[k + j * 4] - a[j + k * 4]) * f
+    return (q[0], q[1], q[2], q[3])
+
+
+def _unit_row(v: list[float]) -> list[float]:
+    """`v` over its length, as is when that is 0."""
+    length = math.sqrt((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2])
+    if not 0.0 < length:
+        return v
+    inv = 1.0 / length
+    return [inv * v[0], inv * v[1], inv * v[2]]
 
 
 def quaternion_to_euler(q: tuple[float, float, float, float]) -> list[float]:
-    """The `Rx . Ry . Rz` angles of `q`, in degrees wrapped into [0, 360).
+    """The Orientation angles of `q`, in degrees wrapped into [0, 360).
 
-    AE reports a rotation that runs backwards past zero as its positive
-    equivalent - a Z orientation eased from 10 to 350 reads 357.5, not
-    -2.5 (AE 2026).
-
-    The extraction itself is `_euler_xyz`, which this feeds the quaternion's
-    rotation matrix; only the elements it needs are built.
+    As After Effects reads them (AE 2026): the quaternion's rotation matrix,
+    its rows made orthonormal one after the other, then X, Y and Z read off
+    it. Near a Y of +/-90 degrees, where X and Z turn about the same axis, X
+    is 0 and the whole turn is on Z. An angle within 1e-12 of 0 is 0, and a
+    rotation that runs backwards past zero reads as its positive equivalent,
+    a Z orientation eased from 10 to 350 reads 357.5, not -2.5.
     """
     x, y, z, w = q
-    norm = math.sqrt(x * x + y * y + z * z + w * w)
-    if norm > 0:
-        x, y, z, w = x / norm, y / norm, z / norm, w / norm
-    return [
-        angle % 360.0
-        for angle in _euler_xyz(
-            1.0 - 2.0 * (y * y + z * z),  # m00
-            2.0 * (x * y - z * w),  # m01
-            2.0 * (x * z + y * w),  # m02
-            2.0 * (x * y + z * w),  # m10
-            1.0 - 2.0 * (x * x + z * z),  # m11
-            2.0 * (y * z - x * w),  # m12
-            1.0 - 2.0 * (x * x + y * y),  # m22
-        )
-    ]
+    xx = x * x
+    yy = y * y
+    zz = z * z
+    ww = w * w
+    m4 = 2.0 * (x * y - w * z)
+    m5 = ((yy - xx) - zz) + ww
+    m6 = 2.0 * (w * x + z * y)
+    m8 = 2.0 * (w * y + z * x)
+    m9 = 2.0 * (z * y - w * x)
+    m10 = ((-xx - yy) + zz) + ww
+    r0 = _unit_row(
+        [((xx - yy) - zz) + ww, 2.0 * (w * z + x * y), 2.0 * (z * x - w * y)]
+    )
+    s = r0[0] * m4 + r0[1] * m5 + r0[2] * m6
+    r1 = _unit_row([m4 - r0[0] * s, m5 - r0[1] * s, m6 - r0[2] * s])
+    s = r0[0] * m8 + r0[1] * m9 + r0[2] * m10
+    r2 = [m8 - r0[0] * s, m9 - r0[1] * s, m10 - r0[2] * s]
+    s = r2[0] * r1[0] + r2[1] * r1[1] + r2[2] * r1[2]
+    r2 = _unit_row([r2[0] - r1[0] * s, r2[1] - r1[1] * s, r2[2] - r1[2] * s])
+    det = (
+        (r1[2] * r0[1] - r1[1] * r0[2]) * r2[0]
+        + (r1[0] * r0[2] - r1[2] * r0[0]) * r2[1]
+        + (r1[1] * r0[0] - r1[0] * r0[1]) * r2[2]
+    )
+    if det < 0.0:
+        r0 = [-v for v in r0]
+        r1 = [-v for v in r1]
+        r2 = [-v for v in r2]
+    turn_y = math.asin(max(-1.0, min(1.0, r2[0])))
+    cos_y = math.cos(-turn_y)
+    if cos_y >= 1e-05 or cos_y <= -1e-05:
+        inv = 1.0 / cos_y
+        turn_x = math.atan2(-r2[1] * inv, inv * r2[2])
+        turn_z = math.atan2(-r1[0] * inv, inv * r0[0])
+    else:
+        turn_x = 0.0
+        turn_z = math.atan2(r0[1], r1[1])
+    angles = []
+    for turn in (turn_x, turn_y, turn_z):
+        degrees = turn * _RAD2DEG
+        if -1e-12 < degrees < 1e-12:
+            degrees = 0.0
+        angles.append(_wrapped(degrees))
+    return angles
+
+
+# Two quaternion components closer than this, or a millionth of a millionth
+# of the larger, count as equal.
+_QUATERNION_EPSILON = 1.000088900582341e-12
+
+
+def _same_component(a: float, b: float) -> bool:
+    low, high = (b, a) if b < a else (a, b)
+    if high < 0.0:
+        low, high = -high, -low
+    return high - low < max(high * 1e-12, _QUATERNION_EPSILON)
 
 
 def slerp_orientation(
@@ -1354,31 +1445,35 @@ def slerp_orientation(
 
     AE turns both ends into quaternions, takes the shortest arc between
     them and reads it at `progress` - NOT a per-axis blend of the angles.
-    Verified against AE 2026 to 1e-13 degrees: `[0,0,0]` to `[45,90,30]`
-    reads `[22.0832, 42.8194, 22.0832]` at the midpoint, where a per-axis
-    blend would give `[22.5, 45, 15]`.
+    `[0,0,0]` to `[45,90,30]` reads `[22.0832, 42.8194, 22.0832]` at the
+    midpoint, where a per-axis blend would give `[22.5, 45, 15]`. The
+    steps, their order and their thresholds are AE's, for its rounding
+    (AE 2026, to the last bit). Within 1e-5 of the same rotation the arc
+    is blended linearly.
     """
     q0 = euler_to_quaternion(start)
     q1 = euler_to_quaternion(end)
-    dot = sum(a * b for a, b in zip(q0, q1))
+    same = True
+    for a, b in zip(q0, q1):
+        same = same and _same_component(a, b)
+    if same:
+        return quaternion_to_euler(q0)
+    dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]
+    s0 = 1.0 - progress
+    s1 = progress
+    if 1e-05 < 1.0 - abs(dot):
+        theta = math.acos(abs(dot))
+        inv = 1.0 / math.sin(theta)
+        s0 = math.sin(s0 * theta) * inv
+        s1 = math.sin(theta * progress) * inv
     if dot < 0.0:
-        # Opposite hemisphere: negate so the arc taken is the short one.
-        q1 = (-q1[0], -q1[1], -q1[2], -q1[3])
-        dot = -dot
-    dot = min(1.0, max(-1.0, dot))
-    if dot > 0.9995:
-        # Nearly parallel: sin(theta) underflows, and a normalized linear
-        # blend is within float noise of the arc.
-        blend = tuple(a + (b - a) * progress for a, b in zip(q0, q1))
-        return quaternion_to_euler(cast("tuple[float, float, float, float]", blend))
-    theta = math.acos(dot)
-    sin_theta = math.sin(theta)
-    s0 = math.sin((1.0 - progress) * theta) / sin_theta
-    s1 = math.sin(progress * theta) / sin_theta
+        s1 = -s1
     return quaternion_to_euler(
-        cast(
-            "tuple[float, float, float, float]",
-            tuple(a * s0 + b * s1 for a, b in zip(q0, q1)),
+        (
+            s1 * q1[0] + s0 * q0[0],
+            s1 * q1[1] + s0 * q0[1],
+            s1 * q1[2] + s0 * q0[2],
+            s1 * q1[3] + s0 * q0[3],
         )
     )
 
@@ -1767,7 +1862,12 @@ def interpolate_keyframes(
     # held Orientation in its canonical angles and a held path resampled to
     # the next key's vertex count (measured on AE 2026).
     if value_kind is not None:
-        progress = 0.0 if holds else _single_progress(kf_left, kf_right, time, t0, t1)
+        if holds:
+            progress = 0.0
+        elif value_kind is ORIENTATION_KIND:
+            progress = _orientation_progress(kf_left, kf_right, time)
+        else:
+            progress = _single_progress(kf_left, kf_right, time, t0, t1)
         if value_kind is SHAPE_KIND and isinstance(v0, Shape) and isinstance(v1, Shape):
             blended = interpolate_shapes(v0, v1, progress)
             return blended if blended is not None else v0
