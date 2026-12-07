@@ -684,6 +684,8 @@ def parse_effect(
         layer=layer,
     )
     effect_group._properties = properties
+    # A built-in param takes its definition's name, the stored one only where
+    # the definition has none (AE 2026).
     for child in properties:
         child._parent_property = effect_group
         if child.match_name == "ADBE Effect Built In Params":

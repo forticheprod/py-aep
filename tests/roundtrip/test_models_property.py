@@ -2077,6 +2077,33 @@ class TestBakedBuiltinEffects:
         assert slider.name == "Slider Control"
         assert slider.properties[0].name == "Slider"
 
+    def test_param_without_a_definition_name_reads_the_stored_one(
+        self, tmp_path: Path
+    ) -> None:
+        """A built-in param whose definition has no name reports the stored
+        one, as Warp Stabilizer's analysis status (AE 2026, studio files),
+        and a name the definition has wins over the stored one."""
+        app = py_aep_new()
+        comp = app.project.root_folder.add_comp("c", 1920, 1080, 1.0, 10.0, 24.0)
+        layer = comp.add_solid([0.5, 0.5, 0.5], "fx", 1920, 1080)
+        stabilizer = layer.effects.add_property("ADBE SubspaceStabilizer")
+        transform = layer.effects.add_property("ADBE Geometry2")
+        status = stabilizer["ADBE SubspaceStabilizer-0001"]
+        assert status.name == ""
+        status._ensure_materialized()
+        status._name_utf8.value = "90 frames @ 00000"
+        # The name the Scale param stores while its ratio is linked.
+        transform["ADBE Geometry2-0003"]._ensure_materialized()
+        transform["ADBE Geometry2-0003"]._name_utf8.value = "Scale"
+        out = tmp_path / "out.aep"
+        app.project.save(out)
+
+        effects = parse_aep(out).project.compositions[0].layers[0].effects
+        stabilizer, transform = effects.properties
+        assert stabilizer["ADBE SubspaceStabilizer-0001"].name == "90 frames @ 00000"
+        assert stabilizer["ADBE SubspaceStabilizer-0011"].name == ""
+        assert transform["ADBE Geometry2-0003"].name == "Scale Height"
+
     def test_layer_param_defaults_to_own_layer(self, tmp_path: Path) -> None:
         """After Effects 2026 points a fresh Set Matte's Take Matte From
         Layer at the layer the effect is on."""

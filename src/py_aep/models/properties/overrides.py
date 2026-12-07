@@ -5,7 +5,6 @@ These lookup tables correct or supplement binary data:
 - _PROPERTY_DEFAULTS: fallback values for synthesized effect properties
 - _ALWAYS_MODIFIED: match names always reported as modified by ExtendScript
 - _ISSPATIAL_OVERRIDES: binary stores incorrect is_spatial value
-- _NAME_OVERRIDES: binary stores incorrect display name
 - _CANVARY_OVERRIDES: binary stores incorrect can_vary_over_time value
 """
 
@@ -173,55 +172,6 @@ _ISSPATIAL_OVERRIDES: dict[str, bool] = {
     "ADBE MESH WARP-0004": True,
     "ADBE RESHAPE-0006": True,
     "APC Colorama-0012": True,
-}
-
-# Match names where AE reports a different display name than the binary.
-_NAME_OVERRIDES: dict[str, str] = {
-    "ADBE Tint-0004": "",  # Swap Colors button - hidden in ExtendScript
-    "ADBE 3D Tracker-0311": "Average Error: %.2f pixels",
-    "ADBE 3D Tracker-0313": "Average Error: -",
-    "ADBE Apply Color LUT-0001": "<LUT not set>",
-    "ADBE Apply Color LUT2-0001": "<LUT not set>",
-    "ADBE Arithmetic-0005": "Clipping",
-    "ADBE Basic 3D-0004": "Specular Highlight",
-    "ADBE Basic 3D-0005": "Preview",
-    "ADBE Bulge-0007": "Pinning",
-    "ADBE Camera Lens Blur-0021": "Edge Behavior",
-    "ADBE Cell Pattern-0003": "Contextual Slider",
-    "ADBE Channel Blur-0005": "Edge Behavior",
-    "ADBE Circle-0004": "Contextual Slider",
-    "ADBE Compound Blur-0003": "If Layer Sizes Differ",
-    "ADBE Displacement Map-0007": "Edge Behavior",
-    "ADBE Geometry2-0003": "Scale Height",
-    "ADBE Geometry2-0004": "Scale Width",
-    "ADBE LIQUIFY-0002": "Tool Options",
-    "ADBE LIQUIFY-0017": "Clone Offset",
-    "ADBE Lightning 2-0003": "Contextual Control",
-    "ADBE Lightning-0025": "Simulation",
-    "ADBE Noise Alpha-0005": "Contextual Control",
-    "ADBE Noise Alpha2-0005": "Contextual Control",
-    "ADBE Noise-0002": "Noise Type",
-    "ADBE Noise-0003": "Clipping",
-    "ADBE Noise2-0002": "Noise Type",
-    "ADBE Noise2-0003": "Clipping",
-    "ADBE OCIO Color Space Transform-0003": "Reset Control",
-    "ADBE OCIO Display Transform-0005": "Reset Control",
-    "ADBE OCIO Look Transform-0005": "Reset Control",
-    "ADBE Paint Bucket-0005": "Contextual Slider",
-    "ADBE Remove Color Matting-0002": "Clipping",
-    "ADBE Scatter-0003": "Scatter Randomness",
-    "ADBE Set Channels-0009": "If Layer Sizes Differ",
-    "ADBE Set Matte2-0004": "If Layer Sizes Differ",
-    "ADBE Set Matte3-0004": "If Layer Sizes Differ",
-    "ADBE Time Displacement-0004": "If Layer Sizes Differ",
-    "ADBE 3D Tracker-0001": "",
-    "ADBE 3D Tracker-0011": "",
-    "ADBE 3D Tracker-0400": "",
-    "ADBE Ramp-0008": "",
-    "ADBE SubspaceStabilizer-0001": "",
-    "ADBE SubspaceStabilizer-0011": "",
-    "ADBE Upscale-0003": "",
-    "ADBE Upscale-0004": "",
 }
 
 # Match names where neither the tdb4 byte nor the pard param flags
