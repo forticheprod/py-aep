@@ -820,16 +820,16 @@ class EvalContext:
             "ease": fn(lambda *a: self._interp("ease", core.ease_curve, *a)),
             "easeIn": fn(lambda *a: self._interp("easeIn", core.ease_in_curve, *a)),
             "easeOut": fn(lambda *a: self._interp("easeOut", core.ease_out_curve, *a)),
+            # Left to right, `x * pi / 180` (AE 2026, `degreesToRadians(1.5)`
+            # is 0.02617993877991494).
             "degreesToRadians": fn(
                 lambda d: (
-                    ops.arg_num(d, self.legacy, 1, "degreesToRadians")
-                    * (math.pi / 180.0)
+                    ops.arg_num(d, self.legacy, 1, "degreesToRadians") * math.pi / 180.0
                 )
             ),
             "radiansToDegrees": fn(
                 lambda r: (
-                    ops.arg_num(r, self.legacy, 1, "radiansToDegrees")
-                    * (180.0 / math.pi)
+                    ops.arg_num(r, self.legacy, 1, "radiansToDegrees") * 180.0 / math.pi
                 )
             ),
             "timeToFrames": fn(self._time_to_frames),
@@ -2385,66 +2385,121 @@ def _handles(shape: HShape) -> list:
     return out
 
 
-def _segments(points: list) -> list:
-    """The four control points of every segment, the closing one last."""
+# The squared distance under which a handle is moved onto its vertex.
+_HANDLE_SNAP = _f4(0.001)
+
+
+def _curve(points: list, index: int) -> list:
+    """The four float32 control points of segment `index`, the closing one
+    last. A handle closer than the snap distance to its vertex is moved onto
+    it (AE 2026)."""
     n = len(points)
-    return [
-        (points[i], points[i + 1], points[i + 2], points[(i + 3) % n])
-        for i in range(0, n, 3)
-    ]
+    c = []
+    for k in range(4):
+        x, y = points[(3 * index + k) % n]
+        c.append([_f4(x), _f4(y)])
+    dx = c[0][0] - c[1][0]
+    dy = c[0][1] - c[1][1]
+    if dy * dy + dx * dx < _HANDLE_SNAP:
+        c[1] = list(c[0])
+    dx = c[2][0] - c[3][0]
+    dy = c[2][1] - c[3][1]
+    if dy * dy + dx * dx < _HANDLE_SNAP:
+        c[2] = list(c[3])
+    return c
 
 
-def _bezier(seg: tuple, t: float) -> list:
+def _bezier(c: list, t: float) -> list:
+    """The point at `t`, in AE's order of operations (AE 2026)."""
     u = 1.0 - t
-    a, b, c, d = u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t
-    return [
-        a * seg[0][k] + b * seg[1][k] + c * seg[2][k] + d * seg[3][k] for k in (0, 1)
-    ]
-
-
-def _bezier_slope(seg: tuple, t: float) -> list:
-    u = 1.0 - t
+    tt = t * t
+    ttt = tt * t
     out = []
     for k in (0, 1):
         out.append(
-            3.0 * u * u * (seg[1][k] - seg[0][k])
-            + 6.0 * u * t * (seg[2][k] - seg[1][k])
-            + 3.0 * t * t * (seg[3][k] - seg[2][k])
+            ((3.0 * c[1][k] * t + u * c[0][k]) * u + 3.0 * c[2][k] * tt) * u
+            + ttt * c[3][k]
         )
     return out
 
 
-def _chords(seg: tuple, samples: int) -> list:
-    """Running chord length over `samples` points uniform in t."""
-    sums = [0.0]
-    prev = _bezier(seg, 0.0)
-    for i in range(1, samples):
-        pt = _bezier(seg, i / (samples - 1))
-        sums.append(sums[-1] + math.hypot(pt[0] - prev[0], pt[1] - prev[1]))
-        prev = pt
-    return sums
+def _bezier_slope(c: list, t: float) -> list:
+    """The derivative at `t`, in AE's order of operations (AE 2026)."""
+    out = []
+    for k in (0, 1):
+        p0, p1, p2, p3 = c[0][k], c[1][k], c[2][k], c[3][k]
+        half = (p0 - (p1 + p1)) + p2
+        out.append(
+            (((((p1 - p2) * 3.0 - p0) + p3) * t + (half + half)) * t + (p1 - p0)) * 3.0
+        )
+    return out
 
 
-def _path_at(segs: list, closed: bool, pct: float) -> tuple:
-    """The segment and its parameter at `pct` of the path length. A segment
-    measures 1024 chords, a point inside it is placed on 100 (AE 2026)."""
-    if not segs:
+def _arc_table(c: list, samples: int) -> list:
+    """`(t, s)` at `samples` values of t, t stepped by repeated additions
+    and s the running sum of the chords (AE 2026)."""
+    step = 1.0 / (samples - 1)
+    table = [(0.0, 0.0)]
+    px, py = _bezier(c, 0.0)
+    t = step
+    s = 0.0
+    for _ in range(1, samples):
+        x, y = _bezier(c, t)
+        s = math.sqrt((x - px) * (x - px) + (y - py) * (y - py)) + s
+        table.append((t, s))
+        px, py = x, y
+        t += step
+    return table
+
+
+def _t_at(c: list, s: float) -> float:
+    """The t at length `s` along the curve, read off 100 samples (AE 2026)."""
+    table = _arc_table(c, 100)
+    total = table[-1][1]
+    if not (s >= 0.0 and abs(s) >= 1e-10):
+        return 0.0
+    if s > total or abs(s - total) < 1e-10:
+        return 1.0
+    i = 0
+    while table[i][1] < s:
+        i += 1
+    if table[i][1] == s:
+        return table[i][0]
+    (t0, s0), (t1, s1) = table[i - 1], table[i]
+    return ((s - s0) / (s1 - s0)) * (t1 - t0) + t0
+
+
+def _path_at(points: list, closed: bool, pct: float) -> tuple:
+    """The curve and its t at `pct` of the path length. Each segment is
+    measured on 1024 samples. A point within 0.1 % of a segment's end is
+    its end, and one on a segment's start the previous segment's end
+    (AE 2026)."""
+    if not points:
         raise ExprError("the path has no points")
-    count = len(segs) if closed else len(segs) - 1
-    lengths = [_chords(segs[k], 1024)[-1] for k in range(count)]
-    s = min(max(pct, 1e-12), 1.0) * sum(lengths)
-    for k in range(count):
-        if s < lengths[k]:
-            table = _chords(segs[k], 100)
-            i = 0
-            while i < 98 and not s < table[i + 1]:
-                i += 1
-            if i == 98:
-                return segs[k], 1.0
-            return segs[k], (i + (s - table[i]) / (table[i + 1] - table[i])) / 99.0
-        s -= lengths[k]
-    # Past the end, an open path reads its closing segment at its start.
-    return segs[-1], 1.0 if closed else 0.0
+    curves = [_curve(points, k) for k in range(len(points) // 3)]
+    starts = []
+    lengths = []
+    total = 0.0
+    for c in curves:
+        length = _arc_table(c, 1024)[-1][1]
+        starts.append(total)
+        lengths.append(length)
+        total = total + length
+    if not closed:
+        total = total - lengths[-1]
+    s = total * pct
+    k = len(curves) - 1
+    while k > 0 and not starts[k] <= s:
+        k -= 1
+    if lengths[k] == 0.0:
+        return curves[k], 0.0
+    frac = min(1.0, max(0.0, (s - starts[k]) / lengths[k]))
+    if frac == 0.0:
+        frac = 1.0
+        k = k - 1 if k else len(curves) - 1
+    elif 1.0 - frac < 0.001:
+        frac = 1.0
+    return curves[k], _t_at(curves[k], frac * lengths[k])
 
 
 class HDict(HostObject):
@@ -2943,27 +2998,26 @@ class HProp(HostObject):
         # values `value` reports (AE 2026).
         shape = cast("HShape", self.value_at(at))
         points = shape.handles if shape.handles is not None else _handles(shape)
-        seg, u = _path_at(_segments(points), shape.closed, p)
+        p = 1e-12 if p < 1e-12 else p
+        p = 1.0 if 1.0 < p else p
+        c, u = _path_at(points, shape.closed, p)
         if fn == "pointOnPath":
-            return _bezier(seg, u)
-        d = _bezier_slope(seg, u)
+            return _bezier(c, u)
+        d = _bezier_slope(c, u)
         if d[0] == 0.0 and d[1] == 0.0:
-            # A zero handle at an end, the direction the curve leaves or
-            # reaches that end from the next control point that differs.
-            if u < 1.0:
-                pairs = ((0, 1), (0, 2), (0, 3))
-            else:
-                pairs = ((2, 3), (1, 3), (0, 3))
-            for a, b in pairs:
-                d = [seg[b][0] - seg[a][0], seg[b][1] - seg[a][1]]
-                if d[0] != 0.0 or d[1] != 0.0:
-                    break
-        # A slope of 1.2e-7 comes back as it is, one of 4e-5 is a unit vector.
-        n = math.hypot(d[0], d[1])
-        if n > 1e-6:
-            d = [d[0] / n, d[1] / n]
+            # A handle on its vertex at an end, the direction to the other
+            # handle.
+            if u == 0.0 and c[0] == c[1]:
+                d = [c[2][0] - c[0][0], c[2][1] - c[0][1]]
+            elif u == 1.0 and c[3] == c[2]:
+                d = [c[3][0] - c[1][0], c[3][1] - c[1][1]]
         if fn == "normalOnPath":
-            return [-d[1], d[0]]
+            d = [-d[1], d[0]]
+        # A slope of 1.2e-7 comes back as it is, one of 4e-5 is a unit vector.
+        n = d[0] * d[0] + d[1] * d[1]
+        if n >= 1e-12:
+            n = math.sqrt(n)
+            d = [d[0] / n, d[1] / n]
         return d
 
     def _time_arg(self, t: object, position: int, fn: str) -> float:
