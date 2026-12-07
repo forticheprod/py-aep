@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 from py_aep.data.builtin_effects import BUILTIN_EFFECTS, EFFECTS_DIR, MIN_AE_VERSION
 from py_aep.data.effect_controls import EXPRESSION_CONTROLS
 from py_aep.data.match_names import MATCH_NAME_TO_AUTO_NAME
-from py_aep.enums import PropertyType
+from py_aep.enums import PropertyType, PropertyValueType
 from py_aep.resolvers.can_add_property import AddableKind, resolve_addable
 from py_aep.resolvers.can_add_property import (
     can_add_property as _can_add_property,
@@ -271,6 +271,10 @@ def _reorder_and_fill(
             child = existing[mn]
             child._auto_name = spec.auto_name
             if not isinstance(spec, GroupSpec) and isinstance(child, Property):
+                if spec.pvt == PropertyValueType.LAYER_INDEX:
+                    # A layer reference, which the stored flags cannot tell
+                    # from a number.
+                    child._property_value_type = spec.pvt
                 # Only where the stored flag disagrees: an override is an
                 # instance-dict key (see the class defaults of `Property`).
                 if child._color != spec.color:
@@ -526,8 +530,9 @@ class PropertyGroup(PropertyBase):
             "ADBE Text Animators",
             "ADBE Text Selectors",
             "ADBE Text Animator Properties",
-            # The Paint effect's stroke list.
+            # The Paint effect's stroke list, and a stroke's own.
             "ADBE Paint Group",
+            "ADBE Paint Nibbler Group",
         ):
             self._elided = True
 
@@ -611,6 +616,10 @@ class PropertyGroup(PropertyBase):
                 child._deferred_ae_major = ae_major
             elif isinstance(child, Property):
                 _apply_bounds(child)
+                if child.match_name == "ADBE Paint Clone Layer":
+                    # A stroke clones its own layer by default (AE 2026, the
+                    # clone strokes of an ExtendScript export).
+                    child.default_value = child._containing_layer.index + 1
 
     def _synthesis_value_overrides(
         self,

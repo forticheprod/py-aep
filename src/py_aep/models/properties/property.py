@@ -2020,6 +2020,13 @@ class Property(PropertyBase):
             # value is still written.
             w, h = cast("AVLayer", self._containing_layer)._mask_scale
             return Shape([[0.0, 0.0], [0.0, h], [w, h], [w, 0.0]])
+        if self.match_name == "ADBE Paint Shape":
+            # A stroke added by script stores no path. AE reports an open
+            # one from a quarter to three quarters of the layer (AE 2026,
+            # four layer sizes).
+            layer = self._containing_layer
+            w, h = float(layer.width), float(layer.height)
+            return Shape([[w / 4, h / 4], [w * 3 / 4, h * 3 / 4]], closed=False)
         return None
 
     def _set_separated_value(
@@ -4904,9 +4911,12 @@ class Property(PropertyBase):
             # puppet pin's position has no param def, and reading the
             # private field left it unscaled. AE 2026 reports a pin at
             # [50, 25] on a 200x100 layer, where the file holds
-            # [0.25, 0.25], exactly like a declared effect point.
+            # [0.25, 0.25], exactly like a declared effect point. A pair that
+            # is not spatial, a paint stroke's Duration, is stored as AE
+            # reports it (AE 2026).
             self.property_control_type
             in (PropertyControlType.TWO_D, PropertyControlType.THREE_D)
+            and self.is_spatial
             and self._is_in_effect()
         ):
             # An effect point is stored normalized against the LAYER, not

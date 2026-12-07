@@ -291,6 +291,7 @@ class _ShapeKind(ParallelKind):
             cast("ListChunk", value_chunk),
             prop._containing_layer,
             prop if prop.match_name == "ADBE Mask Shape" else None,
+            prop.match_name == "ADBE Paint Shape",
         )
 
 

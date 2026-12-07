@@ -4024,7 +4024,7 @@ reports:
 |---|---|
 | `ADBE Opacity`, `ADBE Scale`, `ADBE Mask Opacity` | A fraction: 1.0 = 100 %. AE 2026 stores the percent times 0.01, so 70 is stored as 0.7000000000000001 and not 0.7, as 597 of the 633 sample values that tell the two formulas apart are. |
 | Colours | Four doubles A, R, G, B in 0-255 (opaque red = 255, 255, 0, 0). Each is the component's float32 value times 255, so 0.2 is stored as 51.00000075995922, in every non-whole colour component of the AE 2025 and 2026 samples, static or keyed. |
-| Effect point parameters | A fraction of the layer's width and height (0.5 = centre). |
+| Effect point parameters | A fraction of the layer's width and height (0.5 = centre). So are a paint stroke's Anchor Point, Position and Clone Position. A pair that is not spatial, `ADBE Paint Duration` (start and length in seconds), is stored as ExtendScript reports it (AE 2026, 1,336 drawn strokes of a production file). |
 | Position, Anchor Point, rotations, Light Intensity, most others | The value ExtendScript reports (pixels, degrees, percent, seconds). |
 
 ### `tdum`
@@ -4528,7 +4528,11 @@ owns it (measured on AE 2026):
 - `ADBE Vector Shape`: pixels in the coordinate space of the enclosing shape
   group.
 - `ADBE Paint Shape`: small fractions of the layer size, relative to the
-  stroke's `ADBE Paint Position` (inferred from the samples).
+  stroke's `ADBE Paint Position` (inferred from the samples). AE reports
+  them times the layer size, rounded to a quarter pixel (AE 2026, every
+  point of 17 drawn strokes). A stroke added by script stores no
+  `ADBE Paint Shape` and reports the open path
+  `[[w / 4, h / 4], [3 w / 4, 3 h / 4]]` of a `w` x `h` layer.
 
 Two more values belong to a mask path but live in the Mask Shape's stream:
 
@@ -4649,7 +4653,11 @@ a [`pnta`](#pnta), then the stroke's [`LIST:tdgp`](#listtdgp) ("Brush 1",
 "Eraser 2", ...) with `ADBE Paint Duration`, `ADBE Paint Shape` (a
 [`LIST:om-s`](#listom-s) whose path is the stroke), the `ADBE Paint
 Properties` group (colour, diameter, hardness, clone source, ...) and the
-`ADBE Paint Transform` group.
+`ADBE Paint Transform` group. A stroke stores only the streams it sets, AE
+lists `ADBE Paint Transfer Mode`, `ADBE Paint Duration`, `ADBE Paint Shape`,
+`ADBE Paint Properties` (16 streams), `ADBE Paint Transform` (4) and an empty
+`ADBE Paint Nibbler Group` (AE 2026, a stroke added by script and the drawn
+strokes of a production file).
 
 | Child | Occurs | Description |
 |---|---|---|
