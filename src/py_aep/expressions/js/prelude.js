@@ -280,7 +280,8 @@ function __strNum(v) { return typeof v === 'string' ? Number(v) : v; }
 // takes: a number, a string, a boolean, null, an array, a property with a
 // number value. A text property's text joins a string. The JavaScript engine
 // names every native object and function by an empty class, the legacy
-// engine by its own, and takes a RegExp (AE 2026). `r` is `__val(v)`.
+// engine by its own, and takes a RegExp literal (AE 2026 and 2022, `"" +
+// new RegExp("a")` is refused). `r` is `__val(v)`.
 function __refusal(v, r, joins) {
   if (__isProxy(v)) {
     if (v.__fn) return __legacy ? 'Function' : '';
@@ -289,7 +290,7 @@ function __refusal(v, r, joins) {
   if (v === null || Array.isArray(v) || (typeof v !== 'object' && typeof v !== 'function')) return null;
   if (!__legacy) return '';
   var cls = Object.prototype.toString.call(v).slice(8, -1);
-  return cls === 'RegExp' ? null : cls;
+  return cls === 'RegExp' && v.__lit ? null : cls;
 }
 function __refuse(v, r, joins) {
   var cls = __refusal(v, r, joins);
@@ -432,7 +433,7 @@ __LString.fromCharCode = String.fromCharCode;
 // `Date()` is refused whatever the call shape. `Date.now()` is not.
 var __LDateFn = __lreplace(Date, function () { throw __aeError(__NO_DATE); }, 'Date');
 __LDateFn.prototype = Date.prototype;
-__LDateFn.parse = function parse(s) { return __lparse(__lstr(__val(s))); };
+__LDateFn.parse = function parse(s) { return arguments.length ? __lparse(__lstr(__val(s))) : NaN; };
 __LDateFn.UTC = Date.UTC;
 __LDateFn.now = Date.now;
 __lreplace(Number.prototype.toString, function (radix) {
@@ -447,8 +448,33 @@ __lreplace(Number.prototype.toFixed, function (digits) {
 __lreplace(Array.prototype.join, function (sep) { return __ljoin(this, sep === undefined ? ',' : String(sep)); }, 'join');
 __lreplace(Array.prototype.toString, function () { return __ljoin(this, ','); }, 'toString');
 __lreplace(Array.prototype.toLocaleString, function () { return __ljoin(this, ','); }, 'toLocaleString');
+// A RegExp separator drops one trailing empty item (AE 2026 and 2022,
+// `"a1b22".split(/\d+/)` is ["a", "b"]).
+__lreplace(String.prototype.split, function (sep, limit) {
+  var out = String.prototype.split.call(this, sep, limit);
+  if (sep instanceof RegExp && out[out.length - 1] === '') out.pop();
+  return out;
+}, 'split');
+// Without an argument `test` reads an empty text and `exec` fails (AE 2026
+// and 2022, `/undefined/.test()` is false).
+__lreplace(RegExp.prototype.test, function (s) {
+  return RegExp.prototype.test.call(this, arguments.length ? s : '');
+}, 'test');
+__lreplace(RegExp.prototype.exec, function (s) {
+  if (!arguments.length) throw __aeError('Syntax error');
+  return RegExp.prototype.exec.call(this, s);
+}, 'exec');
+// A property reads as its value's text, a vector as NaN (AE 2026,
+// `parseInt(opacity, 16)` is 256 at 100 %).
+function __lnumText(s) {
+  if (!__isProxy(s)) return s;
+  var v = __val(s);
+  return Array.isArray(v) ? NaN : __lstr(v);
+}
+var __LparseInt = __lreplace(parseInt, function (s, radix) { return parseInt(__lnumText(s), radix); }, 'parseInt');
+var __LparseFloat = __lreplace(parseFloat, function (s) { return parseFloat(__lnumText(s)); }, 'parseFloat');
 // The global names that read as a replacement.
-var __LGLOBALS = { String: __LString, Date: __LDateFn };
+var __LGLOBALS = { String: __LString, Date: __LDateFn, parseInt: __LparseInt, parseFloat: __LparseFloat };
 // Statics of the built-in constructors on the legacy engine (AE 2026).
 var __LEGACY_STATICS = [
   [Number, __set(['MAX_VALUE', 'MIN_VALUE', 'NaN', 'NEGATIVE_INFINITY', 'POSITIVE_INFINITY', 'isFinite', 'isNaN'])],
@@ -577,7 +603,18 @@ function __halfEven(a, n, fixed) {
 function __lstr(v) {
   if (typeof v === 'number') return __lnumStr(v);
   if (Array.isArray(v)) return __ljoin(v, ',');
+  if (typeof v === 'function') return __lfnText(v);
   return String(v);
+}
+// The text the expression's functions were written as, by the text they
+// run as.
+var __fnSources = {};
+// A script's function prints as written between carriage returns (AE 2026
+// and 2022, `String(function () {})`).
+function __lfnText(f) {
+  var s = Function.prototype.toString.call(f);
+  if (f.toString !== Function.prototype.toString || /\[native code\] \}$/.test(s)) return String(f);
+  return '\r' + (__own.call(__fnSources, s) ? __fnSources[s] : s) + '\r';
 }
 function __ljoin(arr, sep) {
   var out = '';
@@ -724,17 +761,20 @@ for (var __m in __LDATE_METHODS) __LDate.prototype[__m] = __LDATE_METHODS[__m];
 __LDate.prototype.constructor = Date;
 __LDate.prototype[Symbol.toStringTag] = 'Date';
 __LDate.prototype[Symbol.toPrimitive] = function (hint) { return hint === 'number' ? this.__t : this.toString(); };
-// V8's free forms, month names, `M/D/Y`, `Y/M/D`, times with `:`, AM/PM and
-// GMT/UTC offsets. Local time without a zone.
+// Month names, three numbers, times with `:`, AM/PM and GMT/UTC offsets.
+// Local time without a zone, `T` and `Z` ignored.
 function __lparse(text) {
   var s = String(text).replace(/\([^)]*\)/g, ' ');
-  var toks = s.match(/[A-Za-z]+|\d+:\d+(?::\d+(?:\.\d+)?)?|\d+|[+-]\d+|\S/g) || [];
+  // A text without a digit is local midnight, 1 January 1970 (AE 2026).
+  if (!/\d/.test(s)) return __lutc(0);
+  var toks = s.match(/[A-Za-z]+|\d+:\d+(?::\d+)?|\d+|[+-]\d+|\S/g) || [];
   var numbers = [], month = null, clock = null, zone = null, pm = null;
   for (var i = 0; i < toks.length; i++) {
     var tok = toks[i], low = tok.toLowerCase();
     if (/^[a-z]/i.test(tok)) {
       if (low === 'am' || low === 'pm') pm = low === 'pm';
-      else if (low === 'gmt' || low === 'utc' || low === 'ut' || low === 'z') zone = 0;
+      else if (low === 'gmt' || low === 'utc' || low === 'ut') zone = 0;
+      else if (low === 't' || low === 'z') continue;
       else if (month === null && __LOWER_MONTHS.indexOf(low.slice(0, 3)) >= 0) {
         month = __LOWER_MONTHS.indexOf(low.slice(0, 3));
       } else if (['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(low.slice(0, 3)) >= 0) continue;
@@ -742,7 +782,9 @@ function __lparse(text) {
     } else if (tok.indexOf(':') >= 0) {
       clock = tok;
     } else if ((tok[0] === '+' || tok[0] === '-') && tok.length > 1) {
-      if (zone !== null || clock !== null) {
+      // A number after `+` is an offset wherever it stands (AE 2026,
+      // `+002020-01-01` is NaN).
+      if (zone !== null || clock !== null || tok[0] === '+') {
         var v = parseInt(tok.slice(1), 10);
         var hours = tok.length > 3 ? Math.floor(v / 100) : v, minutes = tok.length > 3 ? v % 100 : 0;
         zone = (tok[0] === '+' ? 1 : -1) * (hours * 60 + minutes) * 60000;
@@ -753,38 +795,50 @@ function __lparse(text) {
       numbers.push(tok);
     }
   }
-  var year, date;
+  var year, date, wraps = false;
+  // A fraction of a second or an offset after the time adds a number, and
+  // AE reads none of them. A two-digit year is in the 1900s (AE 2026).
   if (month !== null) {
-    if (!numbers.length) return NaN;
+    if (!numbers.length || numbers.length > 2) return NaN;
     if (numbers.length === 1) numbers.push('2001');
     var a = numbers[0], b = numbers[1];
     if (+a > 31 || a.length > 2) { year = +a; date = +b; } else {
       date = +a; year = +b;
-      if (b.length <= 2) year += year < 50 ? 2000 : 1900;
+      if (b.length <= 2) year += 1900;
     }
   } else if (numbers.length === 1) {
-    // A lone number is a month of 2001.
-    year = 2001; month = +numbers[0] - 1; date = 1;
+    // A lone number up to 31 is a day of January 1970, a larger one a year
+    // (AE 2026, `"5"` and `"99"`).
+    var n = +numbers[0];
+    if (n <= 31) { year = 1970; date = n; } else { year = n < 100 ? 1900 + n : n; date = 1; }
+    month = 0;
   } else {
-    if (numbers.length < 3) return NaN;
-    var p = numbers[0], q = numbers[1], r = numbers[2];
-    if (p.length > 2 || +p > 31) { year = +p; month = +q - 1; date = +r; } else {
-      month = +p - 1; date = +q; year = +r;
-      if (r.length <= 2) year += year < 50 ? 2000 : 1900;
+    if (numbers.length !== 3) return NaN;
+    var p = +numbers[0], q = +numbers[1], r = +numbers[2];
+    year = r < 100 ? 1900 + r : r;
+    if (p > 12) {
+      // Led by a number past 12, they read as day + 1, month index and
+      // year, or as month, day and year when the second passes 11, the
+      // overflow carried (AE 2026 and 2022, `2020-01-15` is 11 August 1920,
+      // `31/12/2020` 12 July 2022).
+      if (q <= 11) { month = q; date = p - 1; } else { month = p - 1; date = q; }
+      wraps = true;
+    } else {
+      month = p - 1; date = q;
     }
   }
-  if (!(month >= 0 && month <= 11 && date >= 1 && date <= 31)) return NaN;
-  var hour = 0, minute = 0, second = 0, ms = 0;
+  if (!wraps && !(month >= 0 && month <= 11 && date >= 1 && date <= 31)) return NaN;
+  var hour = 0, minute = 0, second = 0;
   if (clock) {
     var parts = clock.split(':');
     hour = +parts[0]; minute = +parts[1];
-    if (parts.length > 2) { var sec = +parts[2]; second = Math.trunc(sec); ms = Math.round((sec - second) * 1000); }
+    if (parts.length > 2) second = +parts[2];
   }
   if (pm !== null) {
     if (hour > 12) return NaN;
     hour = hour % 12 + (pm ? 12 : 0);
   }
-  var t = __makeTime([year, month, date, hour, minute, second, ms]);
+  var t = __makeTime([year, month, date, hour, minute, second, 0]);
   var out = zone === null ? __lutc(t) : t - zone;
   return isFinite(out) && Math.abs(out) <= 8.64e15 ? Math.trunc(out) : NaN;
 }
@@ -794,11 +848,7 @@ function __ldateNew(args) {
     var v = args[0];
     if (v instanceof __LDate) return new __LDate(v.__t);
     v = Array.isArray(v) ? __lstr(v) : __val(v);
-    if (typeof v === 'string') {
-      // A text it cannot read is local midnight, 1 January 1970 (AE 2026).
-      var t = __lparse(v);
-      return new __LDate(t === t ? t : __lutc(0));
-    }
+    if (typeof v === 'string') return new __LDate(__lparse(v));
     return new __LDate(__lclip(+v));
   }
   var f = [];
@@ -833,6 +883,7 @@ function __ljoinOperand(v) {
 // one-element array as its element (`"2" + [1, 2]` is [3, 2]). Joined with a
 // string it still refuses an object (AE 2026).
 function __ladd(a, b) {
+  a = __lreText(a); b = __lreText(b);
   var joins = typeof a === 'string' || typeof b === 'string';
   if (joins) {
     __refuse(a, a, true); __refuse(b, b, true);
@@ -853,6 +904,21 @@ function __ladd(a, b) {
   if (joins) return __lstr(a) + __lstr(b);
   return __pair(a, b, function (x, y) { return x + y; }, '+');
 }
+// A RegExp literal written as an operand of the maths, which the legacy
+// engine takes, `+` as its source, a carriage return and its flags. A RegExp
+// from elsewhere is refused (AE 2026 and 2022, `"x" + /ab+c/i` is "xab+c\ri",
+// `/x/ + 1` "x\r1", `/x/ - 1` NaN).
+function __lre(re) { Object.defineProperty(re, '__lit', { value: true }); return re; }
+function __lreOperand(node) {
+  // The last of a comma list too, `(0, /x/) - 1` is NaN.
+  if (node.type === 'SequenceExpression') {
+    var last = node.expressions.length - 1;
+    node.expressions[last] = __lreOperand(node.expressions[last]);
+    return node;
+  }
+  return node.type === 'Literal' && node.regex ? __spanOf(__call('__lre', [node]), node) : node;
+}
+function __lreText(v) { return v instanceof RegExp && v.__lit ? v.source + '\r' + v.flags : v; }
 
 // ---- source rewrite, operators on arrays become helper calls ------------
 var __OPS = { '+': '__add', '-': '__sub', '*': '__mul', '/': '__div' };
@@ -882,7 +948,23 @@ function __level() { return __legacy ? 2017 : __ecmaVersion; }
 function __acornMessage(e) { return String(e.message).replace(/ \(\d+:\d+\)$/, ''); }
 function __checkSrc(src) {
   if (typeof src !== 'string') return src;
-  try { acorn.parse(src, { ecmaVersion: __level() }); } catch (e) { throw new SyntaxError(__acornMessage(e)); }
+  var ast;
+  try { ast = acorn.parse(src, { ecmaVersion: __level() }); } catch (e) { throw new SyntaxError(__acornMessage(e)); }
+  // On the legacy engine what the code declares at its top level is found
+  // as the expression's own top-level names are.
+  if (__legacy) {
+    __lcheckAll(ast);
+    var name = __textEval ? __topConst(ast) : null;
+    if (name) __lredeclared(name);
+    for (var i = 0; i < ast.body.length; i++) {
+      var s = ast.body[i];
+      if (s.type === 'FunctionDeclaration') __topNames[s.id.name] = 1;
+      if (s.type !== 'VariableDeclaration') continue;
+      for (var d = 0; d < s.declarations.length; d++) {
+        if (s.declarations[d].id.type === 'Identifier') __topNames[s.declarations[d].id.name] = 1;
+      }
+    }
+  }
   return src;
 }
 function __makeRe(pattern, flags) {
@@ -904,11 +986,121 @@ function __lcheck(node) {
       (t === 'Property' && (node.kind !== 'init' || node.method || node.shorthand || node.computed)) ||
       ((t === 'FunctionExpression' || t === 'FunctionDeclaration') && (node.generator || node.async)) ||
       (t === 'BinaryExpression' && node.operator === '**') || (t === 'AssignmentExpression' && node.operator === '**=') ||
-      (t === 'Literal' && node.regex && /[^gim]/.test(node.regex.flags)) ||
+      (t === 'Literal' && node.regex && (/[^gim]/.test(node.regex.flags) || __lbadPattern(node.regex.pattern))) ||
       (t === 'Literal' && typeof node.value === 'number' && /^0[bBoO]/.test(node.raw)) ||
       (t === 'CatchClause' && !node.param)) {
     throw new SyntaxError('Syntax error');
   }
+  if ((t === 'ForInStatement' && __isConst(node.left)) || (t === 'ForStatement' && node.init && __isConst(node.init))) {
+    throw new SyntaxError('Illegal use of reserved word');
+  }
+}
+// The same check over the code `eval` runs (AE 2026 and 2022, `let`).
+function __lcheckAll(node) {
+  if (Array.isArray(node)) {
+    for (var i = 0; i < node.length; i++) __lcheckAll(node[i]);
+    return;
+  }
+  if (!__isNode(node)) return;
+  __lcheck(node);
+  for (var k in node) {
+    var v = node[k];
+    if (Array.isArray(v) || __isNode(v)) __lcheckAll(v);
+  }
+}
+// A pattern ES3 refuses, a `/` in a class or a `\8` or `\9` past the
+// groups (AE 2026 and 2022).
+function __lbadPattern(p) {
+  var groups = 0, highest = 0, inClass = false;
+  for (var i = 0; i < p.length; i++) {
+    var c = p[i];
+    if (c === '\\') {
+      if (!inClass && (p[i + 1] === '8' || p[i + 1] === '9')) highest = Math.max(highest, +/^\d+/.exec(p.slice(i + 1))[0]);
+      i++;
+    } else if (inClass) {
+      if (c === '/') return true;
+      if (c === ']') inClass = false;
+    } else if (c === '[') {
+      inClass = true;
+    } else if (c === '(' && p[i + 1] !== '?') {
+      groups++;
+    }
+  }
+  return highest > groups;
+}
+// `src` with the RegExp literal whose pattern starts at `pos` made one that
+// matches nothing. The legacy engine compiles a group ES3 lacks into such a
+// RegExp (AE 2026 and 2022, `/(?<=a)b/.test("ab")` is false).
+function __neverMatch(src, pos) {
+  var i = pos, inClass = false;
+  for (; i < src.length; i++) {
+    var c = src[i];
+    if (c === '\\') i++;
+    else if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if (c === '/' && !inClass) break;
+  }
+  return src.slice(0, pos) + '(?!)' + src.slice(i);
+}
+// The legacy engine reads a top-level `const` as a `var` that neither an
+// assignment nor a `var` sets again, and refuses a `const` in a function
+// when it runs (AE 2026 and 2022). Each `const` is parsed as this marked
+// `var`.
+var __CONST_MARK = 'var/*const*/';
+function __constAsVar(src) {
+  var out = '', pos = 0, prev = null;
+  try {
+    var tokens = acorn.tokenizer(src, { ecmaVersion: __level() });
+    for (var t = tokens.getToken(); t.type !== acorn.tokTypes.eof; t = tokens.getToken()) {
+      var before = prev;
+      prev = t.type;
+      if (t.type !== acorn.tokTypes._const) continue;
+      // Not a member name, `x.const` or `{const: 1}`.
+      if (before === acorn.tokTypes.dot || /^\s*:/.test(src.slice(t.end))) continue;
+      out += src.slice(pos, t.start) + __CONST_MARK;
+      pos = t.end;
+    }
+  } catch (e) {
+    // The tokens before one acorn cannot read, the parse reports it.
+  }
+  return out + src.slice(pos);
+}
+function __isConst(node) { return node.type === 'VariableDeclaration' && __src.startsWith(__CONST_MARK, node.start); }
+// The top-level `const` names of the expression being rewritten.
+var __constNames = {};
+// A `var` of a top-level `const` name keeps its value, an assignment gives
+// its value without setting it and `a++` leaves it (AE 2026).
+function __lkeep(value, kept) { return kept; }
+function __lvalue(value) { return value; }
+function __lredeclared(name) { throw __aeError(name + ' redeclared'); }
+// A top-level `const` run a second time is refused, and so is every one on
+// a Source Text, its own or one its `eval` runs (AE 2026, "c redeclared"
+// in a loop, and AE 2022 on Source Text).
+var __textEval = false;
+var __constsRun = {};
+function __lconstInit(name, value) {
+  if (__textEval || __own.call(__constsRun, name)) __lredeclared(name);
+  __constsRun[name] = 1;
+  return value;
+}
+// The name the first `const` outside a function declares, null for none.
+function __topConst(node) {
+  if (Array.isArray(node)) {
+    for (var i = 0; i < node.length; i++) {
+      var found = __topConst(node[i]);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!__isNode(node) || node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression') return null;
+  if (node.type === 'VariableDeclaration' && node.kind === 'const') return node.declarations[0].id.name;
+  for (var k in node) {
+    var v = node[k];
+    if (!Array.isArray(v) && !__isNode(v)) continue;
+    var name = __topConst(v);
+    if (name) return name;
+  }
+  return null;
 }
 // Marks what the rewrite needs to know from above, the member reads that
 // are targets, the top-level `this` and a `continue` that leaves a switch,
@@ -930,20 +1122,59 @@ function __lprep(node, ctx) {
   }
   // A `continue` in a switch leaves the switch only (AE 2026).
   if (t === 'ContinueStatement' && !node.label && ctx.breaks[ctx.breaks.length - 1] === 'switch') node.__toBreak = true;
+  if (ctx.fn && __isConst(node)) node.__redeclared = true;
   if (!ctx.fn && t === 'VariableDeclaration') {
+    var isConst = __isConst(node);
     for (var d = 0; d < node.declarations.length; d++) {
-      if (node.declarations[d].id.type === 'Identifier') ctx.top[node.declarations[d].id.name] = 1;
+      var decl = node.declarations[d];
+      if (decl.id.type !== 'Identifier') continue;
+      ctx.top[decl.id.name] = 1;
+      if (isConst) { __constNames[decl.id.name] = 1; decl.__const = true; }
+      decl.__top = true;
     }
+  }
+  if (!ctx.fn && t === 'AssignmentExpression' && node.left.type === 'Identifier') node.__top = true;
+  if (!ctx.fn && t === 'UpdateExpression' && node.argument.type === 'Identifier') node.__top = true;
+  // An assignment in a function to a name it does not declare, which may be
+  // a top-level `const`.
+  if (ctx.fn && t === 'AssignmentExpression' && node.left.type === 'Identifier' && !__own.call(ctx.locals, node.left.name)) {
+    node.__outer = true;
   }
   if (!ctx.fn && t === 'FunctionDeclaration') ctx.top[node.id.name] = 1;
   var inner = ctx;
-  if (t === 'FunctionDeclaration' || t === 'FunctionExpression') inner = { fn: true, breaks: [], top: ctx.top };
-  else if (__LOOPS[t]) inner = { fn: ctx.fn, breaks: ctx.breaks.concat(['loop']), top: ctx.top };
-  else if (t === 'SwitchStatement') inner = { fn: ctx.fn, breaks: ctx.breaks.concat(['switch']), top: ctx.top };
+  if (t === 'FunctionDeclaration' || t === 'FunctionExpression') {
+    var locals = Object.assign({}, ctx.locals);
+    if (t === 'FunctionExpression' && node.id) locals[node.id.name] = 1;
+    for (var p = 0; p < node.params.length; p++) {
+      if (node.params[p].type === 'Identifier') locals[node.params[p].name] = 1;
+    }
+    __declared(node.body, locals);
+    inner = { fn: true, breaks: [], top: ctx.top, locals: locals };
+  } else if (__LOOPS[t]) {
+    inner = { fn: ctx.fn, breaks: ctx.breaks.concat(['loop']), top: ctx.top, locals: ctx.locals };
+  } else if (t === 'SwitchStatement') {
+    inner = { fn: ctx.fn, breaks: ctx.breaks.concat(['switch']), top: ctx.top, locals: ctx.locals };
+  }
   for (var k in node) {
     if (k === 'type' || k === 'start' || k === 'end' || k === 'loc') continue;
     var v = node[k];
     if (Array.isArray(v) || __isNode(v)) __lprep(v, inner);
+  }
+}
+// The names the code declares with `var`, `function` or `catch`, added to
+// `out`, those of the functions inside it left out.
+function __declared(node, out) {
+  if (Array.isArray(node)) {
+    for (var i = 0; i < node.length; i++) __declared(node[i], out);
+    return;
+  }
+  if (!__isNode(node) || node.type === 'FunctionExpression') return;
+  if (node.type === 'FunctionDeclaration') { out[node.id.name] = 1; return; }
+  if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') out[node.id.name] = 1;
+  if (node.type === 'CatchClause' && node.param && node.param.type === 'Identifier') out[node.param.name] = 1;
+  for (var k in node) {
+    var v = node[k];
+    if (Array.isArray(v) || __isNode(v)) __declared(v, out);
   }
 }
 function __lit(v) { return { type: 'Literal', value: v, raw: JSON.stringify(v) }; }
@@ -979,10 +1210,40 @@ function __legacyString(raw) {
 function __lrewrite(node) {
   var t = node.type;
   if (t === 'ThisExpression' && node.__topThis) return __call('__lthis', []);
+  if (t === 'VariableDeclaration' && node.__redeclared) {
+    return __stmt(__call('__lredeclared', [__lit(node.declarations[0].id.name)]));
+  }
+  if (t === 'VariableDeclarator' && node.__const && node.init) {
+    node.init = __spanOf(__call('__lconstInit', [__lit(node.id.name), node.init]), node.init);
+    return null;
+  }
+  if (t === 'VariableDeclarator' && node.__top && __own.call(__constNames, node.id.name) && node.init) {
+    node.init = __spanOf(__call('__lkeep', [node.init, { type: 'Identifier', name: node.id.name }]), node.init);
+    return null;
+  }
+  if (t === 'AssignmentExpression' && node.__top && __own.call(__constNames, node.left.name)) {
+    if (node.operator !== '=') return __call('__lredeclared', [__lit(node.left.name)]);
+    return __call('__lvalue', [node.right]);
+  }
+  if (t === 'UpdateExpression' && node.__top && __own.call(__constNames, node.argument.name)) {
+    return __call('__lvalue', [node.argument]);
+  }
+  if (t === 'AssignmentExpression' && node.__outer && __own.call(__constNames, node.left.name)) {
+    return __call('__lredeclared', [__lit(node.left.name)]);
+  }
   if (t === 'ContinueStatement' && node.__toBreak) return { type: 'BreakStatement', label: null };
   // The legacy engine ignores "use strict".
   if (t === 'ExpressionStatement' && node.directive === 'use strict') return { type: 'EmptyStatement' };
   if (t === 'Literal' && typeof node.value === 'string' && /\\u\{/.test(node.raw)) return __lit(__legacyString(node.raw));
+  if (t === 'BinaryExpression' && __OPS[node.operator]) {
+    node.left = __lreOperand(node.left);
+    node.right = __lreOperand(node.right);
+    return null;
+  }
+  if (t === 'UnaryExpression' && (node.operator === '-' || node.operator === '+')) {
+    node.argument = __lreOperand(node.argument);
+    return null;
+  }
   if (t === 'CatchClause' && node.param && node.param.type === 'Identifier') {
     node.body.body.unshift(__stmt({ type: 'AssignmentExpression', operator: '=', left: node.param,
       right: __call('__lcaught', [node.param]) }));
@@ -1068,6 +1329,11 @@ function __cvList(list, legacy, top) {
     out.push(s);
     if (legacy && t === 'VariableDeclaration') out.push(__resetCv());
     if (!legacy && top && t === 'FunctionDeclaration' && i === list.length - 1) out.push(__setCv({ type: 'Identifier', name: s.id.name }));
+  }
+  // A trailing function declaration leaves the legacy engine's result as it
+  // was, the layer when nothing set it (AE 2026 and 2022, `function f() {}`).
+  if (legacy && top && list.length && list[list.length - 1].type === 'FunctionDeclaration') {
+    out.unshift(__setCv(__call('__lthis', [])));
   }
   return out;
 }
@@ -1159,11 +1425,29 @@ function __compile(src) {
     throw e;
   }
   var top = {};
-  if (__legacy) __lprep(ast, { fn: false, breaks: [], top: top });
+  __src = ast.__src;
+  __constNames = {};
+  if (__legacy) __lprep(ast, { fn: false, breaks: [], top: top, locals: {} });
   ast.body = __cvList(ast.body, __legacy, true);
   ast = __walk(ast, __rewriteNode);
-  __src = ast.__src;
-  return { code: __gen(ast), top: top };
+  var fns = {};
+  if (__legacy) __fnTexts(ast, fns);
+  return { code: __gen(ast), top: top, fns: fns };
+}
+// Each function of the rewritten code as written, by the text it runs as.
+function __fnTexts(node, out) {
+  if (Array.isArray(node)) {
+    for (var i = 0; i < node.length; i++) __fnTexts(node[i], out);
+    return;
+  }
+  if (!__isNode(node)) return;
+  if ((node.type === 'FunctionExpression' || node.type === 'FunctionDeclaration') && node.start !== undefined && !node.__syn) {
+    out[__gen(node)] = __src.slice(node.start, node.end).split(__CONST_MARK).join('const');
+  }
+  for (var k in node) {
+    var v = node[k];
+    if (Array.isArray(v) || __isNode(v)) __fnTexts(v, out);
+  }
 }
 // The types of the first `max` tokens of `src`, as far as acorn reads them.
 function __tokenTypes(src, max) {
@@ -1192,11 +1476,22 @@ function __mendable(src, pos) {
 function __parse(src) {
   var at = -1;
   for (;;) {
+    if (__legacy) src = __constAsVar(src);
     try {
       var ast = acorn.parse(src, { ecmaVersion: __level(), allowReturnOutsideFunction: true });
       ast.__src = src;
       return ast;
     } catch (e) {
+      if (__legacy && /^Invalid regular expression: .*: Invalid group/.test(e.message)) {
+        src = __neverMatch(src, e.pos);
+        continue;
+      }
+      // The legacy engine takes a function statement without a name (AE 2026
+      // and 2022, `function () {}` gives the layer).
+      if (__legacy && src[e.pos] === '(' && /(^|[\s;{}])function\s*$/.test(src.slice(0, e.pos))) {
+        src = src.slice(0, e.pos) + ' __anonymous' + src.slice(e.pos);
+        continue;
+      }
       // A semicolon does not mend an `else` without an `if`.
       if (!__legacy || e.pos === at + 1 || !__mendable(src, e.pos)) throw e;
       at = e.pos;
@@ -1254,7 +1549,7 @@ function __ltext(r) {
     if (v === r || (typeof v !== 'number' && typeof v !== 'string' && typeof v !== 'boolean')) return r;
     r = v;
   }
-  return typeof r === 'number' || Array.isArray(r) || __plainObject(r) ? __lstr(r) : r;
+  return typeof r === 'number' || typeof r === 'function' || Array.isArray(r) || __plainObject(r) ? __lstr(r) : r;
 }
 // An object a script made, which prints with its own toString, as `$`'s
 // "[Helper Object]" (AE 2026).
@@ -1271,9 +1566,12 @@ function __evaluate(src, legacy, text) {
     for (var i = 0; i < names.length; i++) __baseline[names[i]] = Object.getOwnPropertyDescriptor(__global, names[i]);
   }
   // One expression can evaluate another (a property that carries one).
-  var saved = [__legacy, __has, __local, __added, __topNames, __proxies, __noValue, __hostObjects];
+  var saved = [__legacy, __has, __local, __added, __topNames, __proxies, __noValue, __hostObjects, __textEval,
+    __constsRun, __fnSources];
   var aside = __takeAdded();
   __legacy = legacy === true;
+  __textEval = text === true;
+  __constsRun = {};
   __has = Object.create(__HOST_NAMES);
   // The host holds no `eval`, which runs the expression below.
   __has.eval = false;
@@ -1285,7 +1583,9 @@ function __evaluate(src, legacy, text) {
   try {
     // Only `__` names here. The scope answers for every other one.
     var __entry = __rewrite(src);
-    __topNames = __entry.top;
+    // A copy, as `eval` adds the names its code declares.
+    __topNames = Object.assign({}, __entry.top);
+    __fnSources = __entry.fns;
     var __cv;
     with (__scope) {
       eval(__entry.code);
@@ -1297,6 +1597,7 @@ function __evaluate(src, legacy, text) {
   } finally {
     __legacy = saved[0]; __has = saved[1]; __local = saved[2]; __added = saved[3];
     __topNames = saved[4]; __proxies = saved[5]; __noValue = saved[6]; __hostObjects = saved[7];
+    __textEval = saved[8]; __constsRun = saved[9]; __fnSources = saved[10];
     __takeAdded();
     __putBack(aside);
   }
