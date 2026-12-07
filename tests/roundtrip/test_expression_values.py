@@ -880,6 +880,40 @@ def test_path_walk_matches_after_effects(
 
 
 @needs_node
+@pytest.mark.parametrize(
+    ("expr", "want"),
+    [
+        # The camera's own origin through its matrix and that matrix's inverse.
+        (
+            'thisComp.layer("FCAM").toComp([0, 0, 0])',
+            "-3.3651303965598344e-13,-6.139089236967266e-14,-1.0000000000002274",
+        ),
+        (
+            'thisComp.layer("FLGT").toComp([-3, 4], 0.5)',
+            "-50.605382795792465,92.98457550781211,2164.1207890382675",
+        ),
+        (
+            'thisComp.layer("FLGT").fromComp([1, 2], 2.9999)',
+            "784.8701792263681,255.89777012003492,-475.8989989065703",
+        ),
+        (
+            'thisComp.layer("FCAM").fromWorld([3, 4, 12])',
+            "-952.8745347049028,-525.4291765900862,1376.2715217204707",
+        ),
+        (
+            'thisComp.layer("FCAM").fromCompToSurface([-3, 4], 1e5)',
+            "-277.943559184952,-102.76320655625315",
+        ),
+    ],
+)
+def test_space_conversions_match_after_effects(
+    comp_f: CompItem, expr: str, want: str
+) -> None:
+    # The values AE 2026 reports, to the last digit.
+    assert _run(_prop(comp_f, *_TEXT), f'"" + {expr}', _JS) == want
+
+
+@needs_node
 def test_path_rates_are_not_evaluated(comp_f: CompItem) -> None:
     expr = '"" + thisComp.layer("FMSK").mask(1).maskPath.velocity'
     text = _prop(comp_f, *_TEXT)

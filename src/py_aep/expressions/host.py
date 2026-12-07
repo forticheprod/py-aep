@@ -49,6 +49,7 @@ from ..resolvers.transform import (
     Mat4,
     _euler_xyz,
     _look_at_rotation,
+    aspect_scale,
     build_world_matrix,
     default_camera_zoom,
 )
@@ -1173,22 +1174,89 @@ def _transpose4(m: Mat4) -> Mat4:
     return Mat4([[m[j][i] for j in range(4)] for i in range(4)])
 
 
+def _project4(m: Mat4, p: list) -> list:
+    """Point `p` through `m`, divided by its w unless that is within 1e-12
+    of 0."""
+    out = _apply4(m, p[:3] + [1.0])
+    w = out[3]
+    if w >= 1e-12 or w <= -1e-12:
+        inv = 1.0 / w
+        return [out[0] * inv, out[1] * inv, out[2] * inv]
+    return out[:3]
+
+
+# The cofactors of a 4x4 in After Effects' layout, each its first three
+# terms less the last three, a term `(i, j, k)` the product `a[i] * a[j] *
+# a[k]`, in the order AE takes them (AE 2026).
+_COFACTORS = (
+    ((10, 5, 15), (11, 6, 13), (9, 7, 14), (13, 10, 7), (14, 11, 5), (15, 9, 6)),
+    ((4, 10, 15), (11, 6, 12), (7, 8, 14), (12, 10, 7), (14, 11, 4), (15, 8, 6)),
+    ((4, 9, 15), (11, 5, 12), (7, 8, 13), (12, 9, 7), (11, 13, 4), (15, 8, 5)),
+    ((4, 9, 14), (10, 5, 12), (8, 6, 13), (12, 9, 6), (13, 10, 4), (8, 14, 5)),
+    ((10, 1, 15), (11, 2, 13), (3, 9, 14), (13, 10, 3), (14, 11, 1), (15, 9, 2)),
+    ((10, 0, 15), (11, 2, 12), (3, 8, 14), (12, 10, 3), (14, 11, 0), (15, 8, 2)),
+    ((11, 1, 12), (0, 9, 15), (3, 8, 13), (12, 9, 3), (11, 13, 0), (15, 8, 1)),
+    ((0, 9, 14), (10, 1, 12), (2, 8, 13), (12, 9, 2), (13, 10, 0), (8, 14, 1)),
+    ((6, 1, 15), (2, 7, 13), (5, 3, 14), (13, 6, 3), (14, 7, 1), (15, 5, 2)),
+    ((6, 0, 15), (2, 7, 12), (4, 3, 14), (12, 6, 3), (14, 7, 0), (15, 4, 2)),
+    ((5, 0, 15), (7, 1, 12), (4, 3, 13), (12, 5, 3), (13, 7, 0), (15, 4, 1)),
+    ((5, 0, 14), (1, 6, 12), (4, 2, 13), (12, 5, 2), (13, 6, 0), (14, 4, 1)),
+    ((1, 6, 11), (2, 7, 9), (5, 3, 10), (6, 9, 3), (10, 7, 1), (11, 5, 2)),
+    ((6, 0, 11), (2, 7, 8), (4, 3, 10), (8, 6, 3), (10, 7, 0), (11, 4, 2)),
+    ((5, 0, 11), (7, 1, 8), (4, 3, 9), (8, 5, 3), (9, 7, 0), (11, 4, 1)),
+    ((5, 0, 10), (6, 1, 8), (4, 2, 9), (8, 5, 2), (6, 9, 0), (4, 10, 1)),
+)
+
+
 def _inverse4(m: Mat4) -> Mat4:
-    """Gauss-Jordan inverse. `Mat4.inverse` judges singularity on the
-    affine part, which a projection does not have."""
-    a = [list(m[i]) + [1.0 if i == j else 0.0 for j in range(4)] for i in range(4)]
-    for col in range(4):
-        pivot = max(range(col, 4), key=lambda r: abs(a[r][col]))
-        if a[pivot][col] == 0.0:
-            raise ExprError("singular transform")
-        a[col], a[pivot] = a[pivot], a[col]
-        scale = 1.0 / a[col][col]
-        a[col] = [x * scale for x in a[col]]
-        for r in range(4):
-            if r != col and a[r][col] != 0.0:
-                f = a[r][col]
-                a[r] = [x - f * y for x, y in zip(a[r], a[col])]
-    return Mat4([row[4:] for row in a])
+    """The inverse, cofactors over the determinant, taken as After Effects
+    takes it from its transposed layout, for its rounding (AE 2026).
+    Singular below a determinant of 1e-16."""
+    a = [m[k % 4][k // 4] for k in range(16)]
+    c = []
+    for terms in _COFACTORS:
+        p = []
+        for i, j, k in terms:
+            p.append(a[i] * a[j] * a[k])
+        c.append(p[0] + p[1] + p[2] - p[3] - p[4] - p[5])
+    det = a[0] * c[0] - a[1] * c[1] + a[2] * c[2] - c[3] * a[3]
+    if abs(det) < 1e-16:
+        raise ExprError("singular transform")
+    rows = []
+    for r in range(4):
+        row = []
+        for col in range(4):
+            value = c[4 * r + col]
+            row.append(value / det if (r + col) % 2 == 0 else -value / det)
+        rows.append(row)
+    return Mat4(rows)
+
+
+def _plane(points: list) -> tuple[list, float]:
+    """The unit normal of the plane through `points` by Newell's method, and
+    its offset, the plane passing through their centroid."""
+    normal = [0.0, 0.0, 0.0]
+    for i, (x, y, z) in enumerate(points):
+        x1, y1, z1 = points[(i + 1) % len(points)]
+        normal[0] += (y - y1) * (z + z1)
+        normal[1] += (z - z1) * (x + x1)
+        normal[2] += (x - x1) * (y + y1)
+    length = math.sqrt(
+        (normal[0] * normal[0] + normal[1] * normal[1]) + normal[2] * normal[2]
+    )
+    if length > 1e-12:
+        normal = [v * (1.0 / length) for v in normal]
+    total = [0.0, 0.0, 0.0]
+    for point in points:
+        for k in range(3):
+            total[k] += point[k]
+    share = 1.0 / len(points)
+    offset = -(
+        normal[0] * total[0] * share
+        + normal[1] * total[1] * share
+        + normal[2] * total[2] * share
+    )
+    return normal, offset
 
 
 @functools.lru_cache(maxsize=None)
@@ -1766,8 +1834,10 @@ class HLayer(HostObject):
     # One 4x4 per space (AE 2026). A point goes through the matrix, or its
     # inverse, with a perspective divide. A vector goes through the
     # inverse transpose on the way out and the transpose on the way back,
-    # undivided. A 3-D layer's comp matrix is the active camera's
-    # projection, whose depth is `zoom - zoom / z_camera`.
+    # undivided. A 3-D layer's comp matrix is its world matrix, then the
+    # inverse of the active camera's, then the projection, whose depth is
+    # `zoom - zoom / z_camera`, then the comp centre, one step at a time as
+    # After Effects takes them.
 
     def _is_3d(self) -> bool:
         layer = self.layer
@@ -1795,38 +1865,60 @@ class HLayer(HostObject):
             ]
         )
 
+    def _camera(self, tt: float) -> tuple[Mat4, float]:
+        """The active camera's matrix, widened to square pixels, and its
+        zoom. Without one the comp's default camera, centred `zoom` in
+        front of the comp."""
+        comp = self.layer.containing_comp
+        aspect = float(comp.pixel_aspect)
+        camera = comp._active_camera_at(tt)
+        if camera is None:
+            zoom = default_camera_zoom(comp.width, comp.pixel_aspect)
+            eye = Mat4(
+                [
+                    [1.0, 0.0, 0.0, comp.width * aspect * 0.5],
+                    [0.0, 1.0, 0.0, comp.height * 0.5],
+                    [0.0, 0.0, 1.0, -zoom],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]
+            )
+            return eye, zoom
+        options = cast("PropertyGroup", camera["ADBE Camera Options Group"])
+        zoom_prop = cast("Property", options["ADBE Camera Zoom"])
+        zoom = ae_zoom(float(cast("float", zoom_prop.value_at_time(tt))), comp)
+        world = build_world_matrix(camera, tt, as_parent=True)
+        return aspect_scale(aspect) @ world, zoom
+
+    def _square_world_m(self, tt: float) -> Mat4:
+        """The world matrix widened to square pixels, as the camera's is."""
+        aspect = float(self.layer.containing_comp.pixel_aspect)
+        return aspect_scale(aspect) @ self._world_m(tt)
+
     def _comp_m(self, tt: float) -> Mat4:
         world = self._world_m(tt)
         if not self._is_3d():
             return world
         comp = self.layer.containing_comp
-        cx = comp.width / 2.0
-        cy = comp.height / 2.0
-        camera = comp._active_camera_at(tt)
-        if camera is None:
-            zoom = default_camera_zoom(comp.width, comp.pixel_aspect)
-            view = Mat4(
-                [
-                    [1.0, 0.0, 0.0, -cx],
-                    [0.0, 1.0, 0.0, -cy],
-                    [0.0, 0.0, 1.0, zoom],
-                    [0.0, 0.0, 0.0, 1.0],
-                ]
-            )
-        else:
-            options = cast("PropertyGroup", camera["ADBE Camera Options Group"])
-            zoom_prop = cast("Property", options["ADBE Camera Zoom"])
-            zoom = ae_zoom(float(cast("float", zoom_prop.value_at_time(tt))), comp)
-            view = build_world_matrix(camera, tt, as_parent=True).inverse()
+        camera, zoom = self._camera(tt)
         project = Mat4(
             [
-                [1.0, 0.0, cx / zoom, 0.0],
-                [0.0, 1.0, cy / zoom, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 1.0, -1.0],
                 [0.0, 0.0, 1.0 / zoom, 0.0],
             ]
         )
-        return project @ view @ world
+        centre = Mat4(
+            [
+                [1.0, 0.0, 0.0, comp.width * 0.5],
+                [0.0, 1.0, 0.0, comp.height * 0.5],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        )
+        m = project @ (_inverse4(camera) @ self._square_world_m(tt))
+        m = aspect_scale(1.0 / float(comp.pixel_aspect)) @ m
+        return centre @ m
 
     def _space_num(self, v: object, position: int, fn: str) -> float:
         """The scalar check, the message naming `fn` without parentheses."""
@@ -1857,30 +1949,33 @@ class HLayer(HostObject):
         )
 
     def _from_comp_to_surface(self, p: object, t: object = ABSENT) -> list:
-        """The point of the layer's z = 0 plane under comp point `p`, the
-        active camera's ray met with the plane on a 3-D layer. The active
-        camera itself, or a plane met behind it, cannot be projected onto
-        (AE 2026)."""
+        """The point of the layer's z = 0 plane under comp point `p`. In the
+        camera's space, the plane through the layer's points (0, 0),
+        (0, 100), (100, 100) and (100, 0) meets the ray from the camera
+        through `p` on the image plane. A plane along the ray or met behind
+        the camera cannot be projected onto (AE 2026)."""
         fn = "fromCompToSurface"
         x, y = self._vector_arg(p, fn)[:2]
         tt = self._space_time(t, fn)
         if not self._is_3d():
             return self._convert([x, y], tt, True, "from")[:2]
         error = ExprError("Couldn’t project comp point onto layer in " + fn)
-        if self.layer.containing_comp._active_camera_at(tt) is self.layer:
+        camera, zoom = self._camera(tt)
+        m = _inverse4(camera) @ self._square_world_m(tt)
+        corners = []
+        for u, v in ((0.0, 0.0), (0.0, 100.0), (100.0, 100.0), (100.0, 0.0)):
+            corners.append(_project4(m, [u, v, 0.0]))
+        normal, offset = _plane(corners)
+        comp = self.layer.containing_comp
+        ray = [x - comp.width * 0.5, y - comp.height * 0.5, zoom]
+        along = normal[0] * ray[0] + normal[1] * ray[1] + normal[2] * ray[2]
+        if -1e-12 < along < 1e-12:
             raise error
-        m = self._comp_m(tt)
-        # The layer point (u, v, 0) lands on (x, y), two linear equations.
-        a = [m[0][i] - x * m[3][i] for i in (0, 1, 3)]
-        b = [m[1][i] - y * m[3][i] for i in (0, 1, 3)]
-        det = a[0] * b[1] - a[1] * b[0]
-        if det == 0.0:
+        s = -offset / along
+        if not s > 0.0:
             raise error
-        u = (a[1] * b[2] - a[2] * b[1]) / det
-        v = (a[2] * b[0] - a[0] * b[2]) / det
-        if m[3][0] * u + m[3][1] * v + m[3][3] <= 0.0:
-            raise error
-        return [u, v]
+        hit = [s * ray[0], s * ray[1], s * ray[2]]
+        return _project4(_inverse4(m), hit)[:2]
 
     def _convert(self, pt: list, tt: float, comp: bool, kind: str) -> list:
         pt = pt + [0.0] * (3 - len(pt))
@@ -1888,14 +1983,9 @@ class HLayer(HostObject):
         if kind in ("from", "to_vec"):
             m = _inverse4(m)
         if kind in ("to_vec", "from_vec"):
-            m = _transpose4(m)
-            out = _apply4(m, pt[:3] + [0.0])
+            out = _apply4(_transpose4(m), pt[:3] + [0.0])
         else:
-            out = _apply4(m, pt[:3] + [1.0])
-            w = out[3]
-            if w >= 1e-12 or w <= -1e-12:
-                inv = 1.0 / w
-                out = [out[0] * inv, out[1] * inv, out[2] * inv]
+            out = _project4(m, pt)
         if not self._is_3d():
             return out[:2]
         return out[:3]
