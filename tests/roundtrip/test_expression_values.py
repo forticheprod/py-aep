@@ -913,6 +913,25 @@ def test_space_conversions_match_after_effects(
     assert _run(_prop(comp_f, *_TEXT), f'"" + {expr}', _JS) == want
 
 
+@pytest.mark.parametrize(
+    ("layer", "time", "want"),
+    [
+        # LINEAR keys, the share of ticks gone at the time snapped to a tick.
+        ("GO2", 1.9, [26.999511718750004, 0.0, 90.0]),
+        # Eased keys.
+        ("GO3", 0.25, [0.0, 0.0, 5.156896036472376]),
+        ("GO3", 0.5, [0.0, 0.0, 18.75126562500142]),
+    ],
+)
+def test_orientation_blend_matches_after_effects(
+    layer: str, time: float, want: list[float]
+) -> None:
+    # The values AE 2026 reports, to the last bit.
+    comp = get_comp(parse_project_fresh(_PROBE), "G")
+    orientation = _prop(comp, layer, "ADBE Transform Group", "ADBE Orientation")
+    assert orientation.value_at_time(time) == want
+
+
 @needs_node
 def test_path_rates_are_not_evaluated(comp_f: CompItem) -> None:
     expr = '"" + thisComp.layer("FMSK").mask(1).maskPath.velocity'
