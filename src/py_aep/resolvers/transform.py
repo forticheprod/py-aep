@@ -227,6 +227,39 @@ def _rotate_z(deg: float) -> Mat4:
     return m
 
 
+def _axis_rotation(axis: list[float], angle: float) -> Mat4:
+    """Rotation by `angle` radians about `axis`, the axis normalized first."""
+    length = math.sqrt((axis[0] * axis[0] + axis[1] * axis[1]) + axis[2] * axis[2])
+    inv = 1.0 / length
+    x = inv * axis[0]
+    y = inv * axis[1]
+    z = inv * axis[2]
+    c = math.cos(angle)
+    s = math.sin(angle)
+    t = 1.0 - c
+    xt = x * t
+    yz = y * t * z
+    return Mat4(
+        [
+            [xt * x + c, xt * y - z * s, y * s + xt * z, 0.0],
+            [z * s + xt * y, y * t * y + c, yz - x * s, 0.0],
+            [xt * z - y * s, x * s + yz, z * t * z + c, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+
+
+def _turn(rotation: Mat4, angles: list[float]) -> Mat4:
+    """`rotation` turned about its own X, Y then Z axis by `angles` in
+    radians, each axis where the turns before left it."""
+    for k in range(3):
+        axis = [rotation[0][k], rotation[1][k], rotation[2][k]]
+        if all(-1e-12 < v < 1e-12 for v in axis):
+            continue
+        rotation = _axis_rotation(axis, angles[k]) @ rotation
+    return rotation
+
+
 # ------------------------------------------------------------------
 # AE local transform matrix
 # ------------------------------------------------------------------
@@ -244,6 +277,7 @@ def build_local_matrix(
     auto_rotation: Mat4 | None = None,
     source_aspect: float = 1.0,
     space_aspect: float = 1.0,
+    two_d: bool = False,
 ) -> Mat4:
     """Build the local transform matrix for an AE layer.
 
@@ -252,6 +286,13 @@ def build_local_matrix(
     narrowed by the pixel aspect of the space its Position lives in (its
     parent's source, or the composition) - `T(pos) . Sp^-1 . R . S . Sl .
     T(-anchor)` (measured on AE 2026 in a 2:1 pixel-aspect comp).
+
+    The steps are those of After Effects, in its order, for its rounding
+    (AE 2026, `toWorld` and the other space conversions to the last bit).
+    A 3D layer turns about its own axes, X then Y then Z, each where the
+    turns before left it, Orientation after its auto-orientation and the
+    per-axis rotations last. A 2D layer turns by its Rotation modulo 360,
+    and skips a scale or a turn that changes nothing.
 
     Args:
         position: `[x, y, z]` position in pixels.
@@ -267,47 +308,41 @@ def build_local_matrix(
         source_aspect: The pixel aspect of the layer's own pixels (`Sl`).
         space_aspect: The pixel aspect of the space the layer's Position
             lives in (`Sp`).
+        two_d: Build it as a 2D layer, in the plane, its Z terms and its
+            X and Y rotations left out.
 
     Returns:
         A 4x4 matrix representing the layer's local transform.
     """
-    sx = scale_pct[0] / 100.0
-    sy = scale_pct[1] / 100.0
-    sz = scale_pct[2] / 100.0 if len(scale_pct) > 2 else 1.0
+    if two_d:
+        m = _translation(-anchor[0], -anchor[1], 0.0)
+        if source_aspect != 1.0:
+            m = _scale(source_aspect, 1.0, 1.0) @ m
+        sx = scale_pct[0] * 0.01
+        sy = scale_pct[1] * 0.01
+        if sx != 1.0 or sy != 1.0:
+            m = _scale(sx, sy, 1.0) @ m
+        turn = math.fmod(rotation_z, 360.0)
+        if turn != 0.0:
+            m = _rotate_z(turn) @ m
+        if space_aspect != 1.0:
+            m = _scale(1.0 / space_aspect, 1.0, 1.0) @ m
+        return _translation(position[0], position[1], 0.0) @ m
 
-    # Start from right: T(-anchor)
+    sz = scale_pct[2] if len(scale_pct) > 2 else 100.0
     m = _translation(-anchor[0], -anchor[1], -anchor[2] if len(anchor) > 2 else 0.0)
-    if source_aspect != 1.0:
-        m = _scale(source_aspect, 1.0, 1.0) @ m
-
-    # Scale
-    m = _scale(sx, sy, sz) @ m
-
-    # Per-axis rotations: Rz * Ry * Rx (applied right-to-left)
-    m = _rotate_z(rotation_z) @ m
-    m = _rotate_y(rotate_y) @ m
-    m = _rotate_x(rotate_x) @ m
-
-    # Orientation: Rz(oz) * Ry(oy) * Rx(ox)
+    m = _scale(source_aspect, 1.0, 1.0) @ m
+    m = _scale(scale_pct[0] * 0.01, scale_pct[1] * 0.01, sz * 0.01) @ m
+    rotation = Mat4.identity() if auto_rotation is None else auto_rotation
     if orientation is not None:
-        ox, oy, oz = orientation[0], orientation[1], orientation[2]
-        m = _rotate_z(oz) @ m
-        m = _rotate_y(oy) @ m
-        m = _rotate_x(ox) @ m
-
-    if auto_rotation is not None:
-        m = auto_rotation @ m
-
-    if space_aspect != 1.0:
-        m = _scale(1.0 / space_aspect, 1.0, 1.0) @ m
-
-    # Position
-    px = position[0]
-    py = position[1]
+        rotation = _turn(rotation, [v * _DEG2RAD for v in orientation])
+    rotation = _turn(
+        rotation, [rotate_x * _DEG2RAD, rotate_y * _DEG2RAD, rotation_z * _DEG2RAD]
+    )
+    m = rotation @ m
+    m = _scale(1.0 / space_aspect, 1.0, 1.0) @ m
     pz = position[2] if len(position) > 2 else 0.0
-    m = _translation(px, py, pz) @ m
-
-    return m
+    return _translation(position[0], position[1], pz) @ m
 
 
 # ------------------------------------------------------------------
@@ -348,9 +383,17 @@ def build_world_matrix(
             math does not model (see `_auto_rotation`).
     """
     chain = []
+    flat = []
     current: Layer | None = layer
     while current is not None:
+        # A 2D layer and the layers above it are placed in the plane, a 3D
+        # child of a 2D parent too (AE 2026).
+        if current._ldta.layer_type not in _RIG_TYPES and not (
+            current._ldta.three_d_layer
+        ):
+            flatten_2d = True
         chain.append(current)
+        flat.append(flatten_2d)
         current = current.parent
 
     # Compose from root (last in chain) down to the layer itself. Each
@@ -358,9 +401,9 @@ def build_world_matrix(
     m = Mat4.identity()
     comp = layer.containing_comp
     space_aspect = float(comp.pixel_aspect)
-    for lyr in reversed(chain):
+    for lyr, flatten in zip(reversed(chain), reversed(flat)):
         if (lyr is not layer or as_parent) and lyr._ldta.layer_type in _RIG_TYPES:
-            if flatten_2d:
+            if flatten:
                 # Under a 2D layer a rig acts as a 2D layer anchored on the
                 # comp centre, turned by Rotate Z alone (AE 2026: children
                 # of a camera, a spot and a point light all fit
@@ -380,7 +423,7 @@ def build_world_matrix(
         else:
             source_aspect = layer_source_aspect(lyr)
             m @= _layer_local_matrix(
-                lyr, time, flatten_2d, auto_orient, source_aspect, space_aspect
+                lyr, time, flatten, auto_orient, source_aspect, space_aspect
             )
             space_aspect = source_aspect
     return m
@@ -447,37 +490,25 @@ def _layer_local_matrix(
         return _prop_value(transform, match_name, time)
 
     position = cast("list[float]", value("ADBE Position"))
-    anchor = cast("list[float]", value("ADBE Anchor Point"))
-    scale_pct = cast("list[float]", value("ADBE Scale"))
     rz = cast("float", value("ADBE Rotate Z"))
-    orientation = cast("list[float]", value("ADBE Orientation"))
-    rx = cast("float", value("ADBE Rotate X"))
-    ry = cast("float", value("ADBE Rotate Y"))
-
-    if flatten_2d:
-        position = position[:2] + [0.0]
-        rx = 0.0
-        ry = 0.0
-        orientation = [0.0, 0.0, 0.0]
 
     auto_rotation = None
     if auto_orient and time is not None:
-        auto_rotation, auto_rz = _auto_rotation(layer, time, position)
+        auto_rotation, auto_rz = _auto_rotation(layer, time, position, not flatten_2d)
         rz += auto_rz
-
-    is_3d = rx != 0.0 or ry != 0.0 or any(v != 0.0 for v in orientation)
 
     return build_local_matrix(
         position=position,
-        anchor=anchor,
-        scale_pct=scale_pct,
+        anchor=cast("list[float]", value("ADBE Anchor Point")),
+        scale_pct=cast("list[float]", value("ADBE Scale")),
         rotation_z=rz,
-        orientation=orientation if is_3d else None,
-        rotate_x=rx,
-        rotate_y=ry,
+        orientation=cast("list[float]", value("ADBE Orientation")),
+        rotate_x=cast("float", value("ADBE Rotate X")),
+        rotate_y=cast("float", value("ADBE Rotate Y")),
         auto_rotation=auto_rotation,
         source_aspect=source_aspect,
         space_aspect=space_aspect,
+        two_d=flatten_2d,
     )
 
 
@@ -499,10 +530,11 @@ def rig_aims_at_poi(layer: Layer) -> bool:
     return aims and layer.auto_orient == AutoOrientType.CAMERA_OR_POINT_OF_INTEREST
 
 
-def _rig_rotation(layer: Layer, time: float | None, space_aspect: float) -> Mat4:
-    """A camera or light's rotation: the two-node look-at toward its point
-    of interest (stored in the anchor-point slot), then Orientation and the
-    per-axis rotations.
+def _rig_matrix(layer: Layer, time: float | None, space_aspect: float) -> Mat4:
+    """A camera or light's rig, a 3D layer without anchor point or scale
+    turning in square pixels (see `build_local_matrix`), the two-node
+    look-at toward its point of interest (stored in the anchor-point slot)
+    as its auto-orientation.
 
     Only a camera and a light that aims (spot, parallel) look at their
     point of interest: a point light keeps the auto-orient flag and a point
@@ -515,37 +547,29 @@ def _rig_rotation(layer: Layer, time: float | None, space_aspect: float) -> Mat4
     def value(match_name: str) -> Any:
         return _prop_value(transform, match_name, time)
 
-    rotation = Mat4.identity()
+    position = cast("list[float]", value("ADBE Position"))
+    rotation = None
     if rig_aims_at_poi(layer):
-        eye = list(cast("list[float]", value("ADBE Position")))
+        eye = list(position)
         target = list(cast("list[float]", value("ADBE Anchor Point")))
         eye[0] *= space_aspect
         target[0] *= space_aspect
         rotation = _look_at_rotation(eye, target)
-    orientation = cast("list[float]", value("ADBE Orientation"))
-    return (
-        rotation
-        @ _rotate_x(orientation[0])
-        @ _rotate_y(orientation[1])
-        @ _rotate_z(orientation[2])
-        @ _rotate_x(cast("float", value("ADBE Rotate X")))
-        @ _rotate_y(cast("float", value("ADBE Rotate Y")))
-        @ _rotate_z(cast("float", value("ADBE Rotate Z")))
+    return build_local_matrix(
+        position=position,
+        anchor=[0.0, 0.0, 0.0],
+        scale_pct=[100.0, 100.0, 100.0],
+        rotation_z=cast("float", value("ADBE Rotate Z")),
+        orientation=cast("list[float]", value("ADBE Orientation")),
+        rotate_x=cast("float", value("ADBE Rotate X")),
+        rotate_y=cast("float", value("ADBE Rotate Y")),
+        auto_rotation=rotation,
+        space_aspect=space_aspect,
     )
 
 
-def _rig_matrix(layer: Layer, time: float | None, space_aspect: float) -> Mat4:
-    """A camera or light's rig, turning in square pixels like a layer (see
-    `build_local_matrix`)."""
-    position = cast("list[float]", _prop_value(layer.transform, "ADBE Position", time))
-    m = _rig_rotation(layer, time, space_aspect)
-    if space_aspect != 1.0:
-        m = _scale(1.0 / space_aspect, 1.0, 1.0) @ m
-    return _translation(position[0], position[1], position[2]) @ m
-
-
 def _auto_rotation(
-    layer: Layer, time: float, position: list[float]
+    layer: Layer, time: float, position: list[float], three_d: bool
 ) -> tuple[Mat4 | None, float]:
     """A layer's auto-orientation at comp `time`: `(3D rotation, 2D Rotate Z
     increment)`, measured on AE 2026.
@@ -556,13 +580,15 @@ def _auto_rotation(
     - Towards the camera, a 3D layer aims its Z axis away from the active
       camera (the comp's default camera without one).
 
+    `three_d` is false for a layer placed in the plane, a 3D one under a 2D
+    child included.
+
     Raises:
         NotImplementedError: For separated Position dimensions along a
             path, a parented layer turned towards the camera, and characters
             turned towards the camera.
     """
     mode = layer.auto_orient
-    three_d = bool(layer._ldta.three_d_layer)
     if mode == AutoOrientType.ALONG_PATH:
         prop = cast("Property", layer.transform["ADBE Position"])
         if prop.dimensions_separated:
@@ -835,13 +861,6 @@ def _vec3_cross(a: list[float], b: list[float]) -> list[float]:
     ]
 
 
-def _vec3_normalize(v: list[float]) -> list[float]:
-    n = _vec3_norm(v)
-    if n < _EPSILON:
-        raise ValueError("cannot normalize a zero-length vector")
-    return [v[0] / n, v[1] / n, v[2] / n]
-
-
 # ------------------------------------------------------------------
 # calculateTransformFromPoints
 # ------------------------------------------------------------------
@@ -969,6 +988,10 @@ def _look_at_rotation(eye: list[float], target: list[float]) -> Mat4:
     """Rotation orienting a camera at `eye` toward `target` (AE two-node
     rig): the camera z axis points at the target, roll referenced to +Y.
 
+    Built as After Effects builds it, for its rounding (AE 2026): the x axis
+    is `up x forward`, the y axis `forward x x` taken before x is
+    normalized, each normalized after.
+
     Both degenerate inputs resolve the way AE does, rather than raising
     (probed AE 2026 over a 116-point elevation x azimuth sweep, both
     poles, three radii):
@@ -976,32 +999,39 @@ def _look_at_rotation(eye: list[float], target: list[float]) -> Mat4:
     - `eye == target`: AE applies no look-at at all, leaving its neutral
       +Z heading.
     - view direction parallel to +Y (a plain top-down or bottom-up
-      camera, where `cross(up, forward)` vanishes): AE resolves the roll
-      as if the azimuth were 0. Away from the poles AE is smooth and
-      azimuth-dependent down to at least 1e-7 degrees - it does NOT snap
-      within a tolerance band - so the fallback must apply only where the
-      cross product is genuinely zero, which `_EPSILON` already separates
-      (|cross| is ~1.7e-9 at 1e-7 degrees off vertical, vs ~6e-17 or an
-      exact 0 at the pole).
+      camera, where `cross(up, forward)` vanishes): AE turns a quarter turn
+      about X, which resolves the roll as if the azimuth were 0. Away from
+      the poles AE is smooth and azimuth-dependent down to at least 1e-7
+      degrees - it does NOT snap within a tolerance band - the quarter turn
+      only applies where both axes are shorter than 1e-12.
     """
-    delta = [target[i] - eye[i] for i in range(3)]
-    if _vec3_norm(delta) < _EPSILON:
-        forward = [0.0, 0.0, 1.0]
-    else:
-        forward = _vec3_normalize(delta)
-    up = [0.0, 1.0, 0.0]
-    cross = _vec3_cross(up, forward)
-    if _vec3_norm(cross) < _EPSILON:
-        x_axis = [1.0, 0.0, 0.0]
-    else:
-        x_axis = _vec3_normalize(cross)
+    forward = [target[i] - eye[i] for i in range(3)]
+    length = _length(forward)
+    if length >= 1e-12:
+        forward = [v * (1.0 / length) for v in forward]
+    x_axis = [forward[2], 0.0, -forward[0]]
     y_axis = _vec3_cross(forward, x_axis)
+    x_length = _length(x_axis)
+    y_length = _length(y_axis)
+    if x_length < 1e-12 and y_length < 1e-12:
+        if length < 1e-12:
+            return Mat4.identity()
+        angle = math.pi / 2 if forward[1] < 0 else -math.pi / 2
+        return _axis_rotation([1.0, 0.0, 0.0], angle)
+    if x_length >= 1e-12:
+        x_axis = [v * (1.0 / x_length) for v in x_axis]
+    if y_length >= 1e-12:
+        y_axis = [v * (1.0 / y_length) for v in y_axis]
     m = Mat4.identity()
     for row in range(3):
         m[row][0] = x_axis[row]
         m[row][1] = y_axis[row]
         m[row][2] = forward[row]
     return m
+
+
+def _length(v: list[float]) -> float:
+    return math.sqrt((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2])
 
 
 def camera_ray(
