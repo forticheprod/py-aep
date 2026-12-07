@@ -805,6 +805,52 @@ def decompose_transform(
     return pos, scale_pct, rz_deg, rx_deg, ry_deg
 
 
+def _unit_row(v: list[float]) -> list[float]:
+    """`v` over its length, as is when that is 0."""
+    length = math.sqrt((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2])
+    if not 0.0 < length:
+        return v
+    inv = 1.0 / length
+    return [inv * v[0], inv * v[1], inv * v[2]]
+
+
+def ordered_xyz_turns(rows: list[list[float]]) -> tuple[float, float, float]:
+    """The X, Y and Z turns, in radians, of the rotation whose matrix has
+    `rows` in After Effects' transposed layout, read as AE reads them (AE
+    2026): the rows made orthonormal one after the other and a mirror undone
+    before the angles are read. Near a Y of +/-90 degrees, where X and Z
+    turn about the same axis, X is 0 and the whole turn is on Z.
+    """
+    m4, m5, m6 = rows[1]
+    m8, m9, m10 = rows[2]
+    r0 = _unit_row(list(rows[0]))
+    s = r0[0] * m4 + r0[1] * m5 + r0[2] * m6
+    r1 = _unit_row([m4 - r0[0] * s, m5 - r0[1] * s, m6 - r0[2] * s])
+    s = r0[0] * m8 + r0[1] * m9 + r0[2] * m10
+    r2 = [m8 - r0[0] * s, m9 - r0[1] * s, m10 - r0[2] * s]
+    s = r2[0] * r1[0] + r2[1] * r1[1] + r2[2] * r1[2]
+    r2 = _unit_row([r2[0] - r1[0] * s, r2[1] - r1[1] * s, r2[2] - r1[2] * s])
+    det = (
+        (r1[2] * r0[1] - r1[1] * r0[2]) * r2[0]
+        + (r1[0] * r0[2] - r1[2] * r0[0]) * r2[1]
+        + (r1[1] * r0[0] - r1[0] * r0[1]) * r2[2]
+    )
+    if det < 0.0:
+        r0 = [-v for v in r0]
+        r1 = [-v for v in r1]
+        r2 = [-v for v in r2]
+    turn_y = math.asin(max(-1.0, min(1.0, r2[0])))
+    cos_y = math.cos(-turn_y)
+    if cos_y >= 1e-05 or cos_y <= -1e-05:
+        inv = 1.0 / cos_y
+        return (
+            math.atan2(-r2[1] * inv, inv * r2[2]),
+            turn_y,
+            math.atan2(-r1[0] * inv, inv * r0[0]),
+        )
+    return 0.0, turn_y, math.atan2(r0[1], r1[1])
+
+
 def _euler_xyz(
     r00: float,
     r01: float,

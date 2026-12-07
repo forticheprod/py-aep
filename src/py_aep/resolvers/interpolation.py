@@ -36,7 +36,13 @@ from py_aep.resolvers.roto_bezier import (
     to_absolute,
     to_relative,
 )
-from py_aep.resolvers.transform import _DEG2RAD, _RAD2DEG, Mat4, _turn
+from py_aep.resolvers.transform import (
+    _DEG2RAD,
+    _RAD2DEG,
+    Mat4,
+    _turn,
+    ordered_xyz_turns,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,6 +50,7 @@ if TYPE_CHECKING:
     from ..models.properties.keyframe import Keyframe
     from ..models.properties.keyframe_ease import KeyframeEase
     from ..models.properties.parallel import ParallelKind
+    from ..models.properties.property import Property
 
 _DEFAULT_INFLUENCE = 100.0 / 6.0  # 16.6667 %
 
@@ -728,27 +735,30 @@ def _distance_curve(
 
 
 def _spatial_distance(
-    elapsed: float,
-    duration: float,
+    ticks: int,
     distance: float,
     kf_start: Keyframe,
     kf_end: Keyframe,
     speed_divisor: float,
 ) -> float:
-    """Distance travelled `elapsed` seconds into a spatial span.
+    """Distance travelled `ticks` into a spatial span.
 
     The span runs from `kf_start` to `kf_end`, a single segment or a whole
-    roving run. HOLD on either side keeps it at the start.
+    roving run. HOLD on either side keeps it at the start. LINEAR on both
+    sides the distance is the share of the span's ticks gone.
     """
     out_type = kf_start.out_interpolation_type
     in_type = kf_end.in_interpolation_type
     if KeyframeInterpolationType.HOLD in (out_type, in_type):
         return 0.0
+    span = kf_end.time_units - kf_start.time_units
     if (
         out_type == KeyframeInterpolationType.LINEAR
         and in_type == KeyframeInterpolationType.LINEAR
     ):
-        return elapsed / duration * distance
+        return float(ticks) / float(span) * distance
+    elapsed = float(ticks) / kf_start._timebase
+    duration = float(span) / kf_start._timebase
     curve = _distance_curve(
         duration, distance, kf_start, kf_end, out_type, in_type, speed_divisor
     )
@@ -1066,6 +1076,14 @@ def _segment_spline(
     metric: ArcMetric,
 ) -> _ArcSpline:
     """The arc spline of the segment from `keyframes[index]` to the next."""
+    prop = keyframes[index]._property
+    if prop is not None and prop._effect_scale is not None:
+        # Measured on the stored fractions of the layer.
+        parts = []
+        for part in _file_segment(keyframes, index, tangents):
+            parts.append([metric.multipliers[d] * v for d, v in enumerate(part)])
+        curve = _spatial_curve(parts[0], parts[1], parts[2], parts[3])
+        return _arc_spline(curve, metric.accuracy)
     curve = _measured_curve(
         cast("list[float]", keyframes[index]._stored_value),
         cast("list[float]", keyframes[index + 1]._stored_value),
@@ -1074,6 +1092,44 @@ def _segment_spline(
         metric,
     )
     return _arc_spline(curve, metric.accuracy)
+
+
+def _file_segment(
+    keyframes: list[Keyframe],
+    index: int,
+    tangents: dict[int, tuple[list[float], list[float]]],
+) -> list[list[float]]:
+    """`[start, end, out tangent, in tangent]` of the segment from
+    `keyframes[index]`, in the file's units, fractions of the layer for an
+    effect point."""
+    k0 = keyframes[index]
+    k1 = keyframes[index + 1]
+    prop = cast("Property", k0._property)
+    out_tangent = prop._apply_effect_scale(tangents[index][0], invert=True)
+    if not k0.spatial_auto_bezier:
+        out_tangent = list(k0._ldat_item.kf_data.out_spatial_tangents)
+    in_tangent = prop._apply_effect_scale(tangents[index + 1][1], invert=True)
+    if not k1.spatial_auto_bezier:
+        in_tangent = list(k1._ldat_item.kf_data.in_spatial_tangents)
+    return [
+        list(cast("list[float]", k0._raw_value)),
+        list(cast("list[float]", k1._raw_value)),
+        out_tangent,
+        in_tangent,
+    ]
+
+
+def segment_file_curve(keyframes: list[Keyframe], index: int) -> _Curve:
+    """The control points of the segment from `keyframes[index]` in the
+    file's units: an effect point's fractions of the layer, which AE
+    evaluates before it scales the result to pixels (AE 2026), else the
+    reported units."""
+    prop = keyframes[index]._property
+    if prop is None or prop._effect_scale is None:
+        return _segment_curve(keyframes, index)
+    tangents = _spatial_tangents(keyframes, index, index + 1)
+    parts = _file_segment(keyframes, index, tangents)
+    return _spatial_curve(parts[0], parts[1], parts[2], parts[3])
 
 
 def _run_splines(
@@ -1180,10 +1236,9 @@ def spatial_location(
     splines, total = _run_splines(keyframes, start, end, metric)
     first = keyframes[start]
     last = keyframes[end]
-    t0 = first._layer_time
-    distance = _spatial_distance(
-        time - t0, last._layer_time - t0, total, first, last, metric.speed_divisor
-    )
+    # At the tick the time falls on, half up (AE 2026).
+    ticks = math.floor(time * first._timebase + 0.5) - first.time_units
+    distance = _spatial_distance(ticks, total, first, last, metric.speed_divisor)
     index = 0
     while index < len(splines) - 1 and distance > splines[index].length:
         distance -= splines[index].length
@@ -1360,22 +1415,11 @@ def euler_to_quaternion(angles: list[float]) -> tuple[float, float, float, float
     return (q[0], q[1], q[2], q[3])
 
 
-def _unit_row(v: list[float]) -> list[float]:
-    """`v` over its length, as is when that is 0."""
-    length = math.sqrt((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2])
-    if not 0.0 < length:
-        return v
-    inv = 1.0 / length
-    return [inv * v[0], inv * v[1], inv * v[2]]
-
-
 def quaternion_to_euler(q: tuple[float, float, float, float]) -> list[float]:
     """The Orientation angles of `q`, in degrees wrapped into [0, 360).
 
-    As After Effects reads them (AE 2026): the quaternion's rotation matrix,
-    its rows made orthonormal one after the other, then X, Y and Z read off
-    it. Near a Y of +/-90 degrees, where X and Z turn about the same axis, X
-    is 0 and the whole turn is on Z. An angle within 1e-12 of 0 is 0, and a
+    As After Effects reads them (AE 2026): the angles of the quaternion's
+    rotation matrix (`ordered_xyz_turns`). An angle within 1e-12 of 0 is 0, and a
     rotation that runs backwards past zero reads as its positive equivalent,
     a Z orientation eased from 10 to 350 reads 357.5, not -2.5.
     """
@@ -1390,33 +1434,13 @@ def quaternion_to_euler(q: tuple[float, float, float, float]) -> list[float]:
     m8 = 2.0 * (w * y + z * x)
     m9 = 2.0 * (z * y - w * x)
     m10 = ((-xx - yy) + zz) + ww
-    r0 = _unit_row(
-        [((xx - yy) - zz) + ww, 2.0 * (w * z + x * y), 2.0 * (z * x - w * y)]
+    turn_x, turn_y, turn_z = ordered_xyz_turns(
+        [
+            [((xx - yy) - zz) + ww, 2.0 * (w * z + x * y), 2.0 * (z * x - w * y)],
+            [m4, m5, m6],
+            [m8, m9, m10],
+        ]
     )
-    s = r0[0] * m4 + r0[1] * m5 + r0[2] * m6
-    r1 = _unit_row([m4 - r0[0] * s, m5 - r0[1] * s, m6 - r0[2] * s])
-    s = r0[0] * m8 + r0[1] * m9 + r0[2] * m10
-    r2 = [m8 - r0[0] * s, m9 - r0[1] * s, m10 - r0[2] * s]
-    s = r2[0] * r1[0] + r2[1] * r1[1] + r2[2] * r1[2]
-    r2 = _unit_row([r2[0] - r1[0] * s, r2[1] - r1[1] * s, r2[2] - r1[2] * s])
-    det = (
-        (r1[2] * r0[1] - r1[1] * r0[2]) * r2[0]
-        + (r1[0] * r0[2] - r1[2] * r0[0]) * r2[1]
-        + (r1[1] * r0[0] - r1[0] * r0[1]) * r2[2]
-    )
-    if det < 0.0:
-        r0 = [-v for v in r0]
-        r1 = [-v for v in r1]
-        r2 = [-v for v in r2]
-    turn_y = math.asin(max(-1.0, min(1.0, r2[0])))
-    cos_y = math.cos(-turn_y)
-    if cos_y >= 1e-05 or cos_y <= -1e-05:
-        inv = 1.0 / cos_y
-        turn_x = math.atan2(-r2[1] * inv, inv * r2[2])
-        turn_z = math.atan2(-r1[0] * inv, inv * r0[0])
-    else:
-        turn_x = 0.0
-        turn_z = math.atan2(r0[1], r1[1])
     angles = []
     for turn in (turn_x, turn_y, turn_z):
         degrees = turn * _RAD2DEG
@@ -1843,7 +1867,11 @@ def interpolate_keyframes(
         and isinstance(v1, list)
     ):
         index, u = spatial_location(time, keyframes, left_idx, metric)
-        return _cubic_point(_segment_curve(keyframes, index), u)
+        point = _cubic_point(segment_file_curve(keyframes, index), u)
+        prop = keyframes[index]._property
+        if prop is not None and prop._effect_scale is not None:
+            return prop._apply_effect_scale(point)
+        return point
 
     # HOLD
     holds = KeyframeInterpolationType.HOLD in (out_type, in_type)
