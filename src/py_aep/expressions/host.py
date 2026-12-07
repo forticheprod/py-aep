@@ -47,11 +47,11 @@ from ..resolvers.roto_bezier import _f4
 from ..resolvers.transform import (
     _RIG_TYPES,
     Mat4,
-    _euler_xyz,
     _look_at_rotation,
     aspect_scale,
     build_world_matrix,
     default_camera_zoom,
+    ordered_xyz_turns,
 )
 from . import color as ae_color
 from . import core, ops
@@ -581,13 +581,19 @@ class EvalContext:
         # comp, snapped at the layer's own timebase, twice (AE 2026, a
         # 200 % and a -100 % layer).
         time = _held_time(time)
+        # The comp time as AE holds it, a 32-bit time ratio, None on a
+        # time-reversed layer.
+        self.comp_ratio: tuple[int, int] | None = None
         if prop._time_stretch == 1.0 and prop._start_time_offset == 0.0:
             self.time = snap_round(time, self.tb)
+            self.comp_ratio = (ae_time.snap_tick(time, self.tb), self.tb)
         else:
             base = int(prop._layer_timebase)
             layer_ticks = round(prop._evaluated_layer_time(time) * base)
             comp_time = self.layer._exact_comp_time(Fraction(layer_ticks, base))
             self.time = float(comp_time)
+            if prop._time_stretch > 0:
+                self.comp_ratio = _ae_comp_time(self.layer, layer_ticks, base)
         self._key_cache: dict = {}
         self.random_seed: float | None = None
         self.layer_id = int(self.layer._ldta.layer_id)
@@ -713,17 +719,21 @@ class EvalContext:
                 return HShape.from_shape(cast("Shape", value), mask_size(prop))
         return expression_units(prop, value)
 
-    def velocity(self, prop: Property, t: float) -> tuple[list, float | None]:
-        """AE's `(velocity, speed)` of `prop` at comp time `t`, in expression
-        units, the speed only for a motion path differentiated analytically.
+    def velocity(
+        self, prop: Property, t: float, tick: tuple[int, float] | None = None
+    ) -> tuple[list, float | None]:
+        """AE's `(velocity, speed)` of `prop` at comp time `t`, or at its
+        layer tick `(tu, ts)` when given, in expression units, the speed only
+        for a motion path differentiated analytically.
 
         The stream being evaluated differentiates its own (pre-expression)
         values across one tick, another expression-driven stream its
         evaluated values, and a plain stream is differentiated analytically."""
         speed = None
-        if prop is self.prop and prop.keyframes:
-            tu, ts = ae_keys.tick(prop, t)
-            return self.velocity_at_tick(prop, tu, ts)
+        if tick is None and prop.keyframes:
+            tick = ae_keys.tick(prop, t)
+        if prop is self.prop and tick is not None:
+            return self.velocity_at_tick(prop, *tick)
         if prop.expression_enabled and prop is not self.prop:
             if prop.match_name == "ADBE Text Expressible Amount":
                 # An Expression Selector's Amount with an expression stands
@@ -741,12 +751,11 @@ class EvalContext:
                 # Evaluated values are in expression units already.
                 return vel, None
             # Where the expression fails, the stream's own velocity (AE 2026).
-        if prop._has_motion_path and prop.keyframes:
-            vel, speed = ae_keys.spatial_velocity(prop, t)
+        if prop._has_motion_path and tick is not None:
+            vel, speed = ae_keys.spatial_velocity(prop, *tick)
             vel, _ = flat_velocity(prop, vel)
-        elif ae_keys.supported(prop) and prop.keyframes:
-            tu, ts = ae_keys.tick(prop, t)
-            raw = ae_keys.velocity_at_tick(self._keys(prop), ts, tu)
+        elif ae_keys.supported(prop) and tick is not None:
+            raw = ae_keys.velocity_at_tick(self._keys(prop), tick[1], tick[0])
             vel = [x * prop._speed_factor for x in raw]
         else:
             # An unkeyed stream stands still.
@@ -1042,10 +1051,9 @@ class EvalContext:
                 )
             points.append(ops.vec3(cast("list[float]", self._val(arg))))
         m = _look_at_rotation(points[0], points[1])
-        angles = _euler_xyz(
-            m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][2]
-        )
-        return list(angles)
+        turns = ordered_xyz_turns([[m[0][k], m[1][k], m[2][k]] for k in range(3)])
+        # In degrees as `rad * 180 / pi`, neither snapped nor wrapped.
+        return [turn * 180.0 / math.pi for turn in turns]
 
     def _frames_to_time(self, frames: object, fps: object = ABSENT) -> float:
         n = ops.arg_num(frames, self.legacy, 1, "framesToTime")
@@ -1763,8 +1771,9 @@ class HLayer(HostObject):
         [-10800, 10800] s and snaps it to the layer's ticks, half up, before
         mapping it (AE 2026)."""
         L = self.layer
-        tt = self._t(t, 1, "sourceTime")
-        tt = snap_round(_held_time(tt), L._layer_timebase())
+        base = int(L._layer_timebase())
+        ticks = ae_time.snap_tick(_held_time(self._t(t, 1, "sourceTime")), base)
+        tt = ticks / base
         if getattr(L, "time_remap_enabled", False):
             remap = cast("Property", L["ADBE Time Remapping"])
             value = float(cast("float", self.ctx.pre_value(remap, tt)))
@@ -1772,7 +1781,8 @@ class HLayer(HostObject):
             if source is not None and hasattr(source, "layers"):
                 return snap_round(value, int(source._cdta.internal_timebase))
             return value
-        return (tt - L._time_origin) / L._stretch_factor
+        # The exact layer time of that tick, rounded once (AE 2026).
+        return float(L._exact_layer_time(Fraction(ticks, base)))
 
     def call(self, args: list) -> object:
         """A layer group by name, else by 1-based index (AE 2026)."""
@@ -2699,80 +2709,62 @@ class HGroup(HostObject):
         return wrap(self.ctx, child)
 
 
-def _half_up(x: Fraction) -> int:
-    return math.floor(x + Fraction(1, 2))
+def _ae_comp_time(layer: Layer, tick: int, base: int) -> tuple[int, int]:
+    """Comp time of a layer tick as AE holds it, in 32-bit time ratios."""
+    ldta = layer._ldta
+    n, d = tick, base
+    if ldta.stretch_dividend and ldta.stretch_dividend != ldta.stretch_divisor:
+        n, d = ae_time.mul_ratio(n, d, ldta.stretch_dividend, ldta.stretch_divisor)
+    return ae_time.add_ratio(n, d, ldta.start_time_dividend, ldta.start_time_divisor)
 
 
-def _comp_ticks(layer: Layer, u: int, base: int) -> Fraction:
-    """Comp time of layer tick `u`, in ticks of `base`, exact."""
-    return layer._exact_comp_time(Fraction(u, base)) * base
+def _ae_layer_seconds(layer: Layer, comp_time: tuple[int, int]) -> float:
+    """Layer seconds of a comp time, mapped as AE maps it, in 32-bit time
+    ratios that can fall between the layer's ticks."""
+    ldta = layer._ldta
+    n, d = ae_time.add_ratio(
+        comp_time[0], comp_time[1], -ldta.start_time_dividend, ldta.start_time_divisor
+    )
+    if ldta.stretch_dividend and ldta.stretch_dividend != ldta.stretch_divisor:
+        n, d = ae_time.mul_ratio(n, d, ldta.stretch_divisor, ldta.stretch_dividend)
+    return n / d
 
 
-def _loop_value(
+def _loop_at(
     kind: str,
     loop_in: bool,
-    lo: int,
-    hi: int,
-    cycles: int,
-    phase: int,
-    at: Callable[[int], Any],
+    edge: float,
+    now: float,
+    period: float,
+    at: Callable[[float], Any],
 ) -> object:
-    """cycle, pingpong or offset over the segment `[lo, hi]` of whole ticks."""
-    if kind == "cycle":
-        return at(hi - phase if loop_in else lo + phase)
-    if kind == "pingpong":
-        even = cycles % 2 == 0
-        if loop_in:
-            return at(lo + phase if even else hi - phase)
-        return at(hi - phase if even else lo + phase)
-    if kind == "offset":
-        base = at(hi - phase if loop_in else lo + phase)
-        v_lo = at(lo)
-        v_hi = at(hi)
-        k = cycles + 1
-        sign = -k if loop_in else k
-        if isinstance(base, list):
-            return [b + (y - x) * sign for b, x, y in zip(base, v_lo, v_hi)]
-        return base + (v_hi - v_lo) * sign
-    raise ExprError(f"unknown loop type {kind!r}")
-
-
-def _short_loop(
-    kind: str, loop_in: bool, edge: int, tu: int, ts: float, at: Callable[[int], Any]
-) -> object:
-    """A loop over 0.001 s next to the edge key, for a number of keyframes
-    below 1 that is not 0 or a duration below 0.001 s. AE counts this one in
-    seconds of layer time and snaps the sampled time half up to a tick
-    (AE 2026)."""
-    span = 0.001
-    e = edge / ts
-    t = tu / ts
-    lo, hi = (e, e + span) if loop_in else (e - span, e)
+    """cycle, pingpong or offset at layer second `now`, over `period`
+    seconds next to the edge key at layer second `edge`. AE loops in layer
+    seconds, a period under 0.001 s taken as 0.001 s (AE 2026)."""
+    if abs(period) < 0.001:
+        period = 0.001
+    lo, hi = (edge, edge + period) if loop_in else (edge - period, edge)
     count = 0
     if kind == "pingpong":
         if loop_in:
-            r = math.fmod(lo - t, span + span)
-            sample = hi - (r - span) if span <= r else r + lo
+            r = math.fmod(lo - now, period + period)
+            sample = hi - (r - period) if period <= r else r + lo
         else:
-            r = math.fmod(t - hi, span + span)
-            sample = (r - span) + lo if span <= r else hi - r
+            r = math.fmod(now - hi, period + period)
+            sample = (r - period) + lo if period <= r else hi - r
     elif loop_in:
-        q = math.floor((hi - t) / span)
-        sample = hi - ((hi - t) - q * span)
+        q = math.floor((hi - now) / period)
+        sample = hi - ((hi - now) - q * period)
         count = -q
     else:
-        q = math.floor((t - lo) / span)
-        sample = ((t - lo) - q * span) + lo
+        q = math.floor((now - lo) / period)
+        sample = ((now - lo) - q * period) + lo
         count = q
-
-    def at_seconds(x: float) -> Any:
-        return at(ae_time.snap_tick(x, ts))
-
-    value = at_seconds(sample)
+    value = at(sample)
     if kind != "offset":
         return value
-    v_lo = at_seconds(lo)
-    v_hi = at_seconds(hi)
+    v_lo = at(lo)
+    v_hi = at(hi)
     if isinstance(value, list):
         return [v + (y - x) * count for v, x, y in zip(value, v_lo, v_hi)]
     return value + (v_hi - v_lo) * count
@@ -3300,99 +3292,86 @@ class HProp(HostObject):
         tu, ts = ae_keys.tick(self.prop, t)
         first = kfs[0].time_units
         last = kfs[-1].time_units
-        if loop_in and tu >= first or not loop_in and tu <= last:
+        edge_u = first if loop_in else last
+        edge = edge_u / ts
+        now = self._loop_now(tu, ts)
+        if loop_in and edge <= now or not loop_in and now <= edge:
             return self.value_at(t)
 
         def at(u: int) -> object:
             return self.ctx.pre_value_at_tick(self.prop, u, ts)
 
-        if duration:
-            if c != 0 and abs(c) < 0.001 and self.prop._time_stretch >= 0:
-                return _short_loop(
-                    kind, loop_in, first if loop_in else last, tu, ts, at
-                )
-            return self._loop_duration(loop_in, kind, c, tu, ts, at)
-        # Without a duration AE loops in whole ticks of the layer, the phase
-        # by integer division (AE 2026 and 15.1, layers from -100 to 200 %).
-        if 0 < n < len(kfs):
-            span = (
-                (kfs[n].time_units - first)
-                if loop_in
-                else (last - kfs[-1 - n].time_units)
-            )
-        elif n <= 0:
-            return _short_loop(kind, loop_in, first if loop_in else last, tu, ts, at)
-        else:
-            span = last - first
-        if span <= 0:
-            return self.value_at(t)
-        if loop_in:
-            lo, hi, delta = first, first + span, first - tu
-        else:
-            lo, hi, delta = last - span, last, tu - last
         if kind == "continue":
-            # The edge value plus the velocity 0.001 s inside the keys times
-            # the distance from the edge, both in layer time.
-            edge = first if loop_in else last
-            if self.prop is self.ctx.prop:
-                # 0.001 s of layer ticks inside the edge key, whatever the
-                # stretch (AE 2026: 25 ticks at 24576, 49 at 49152).
-                k = ae_time.snap_tick(0.001, ts)
-                vel, _ = self.ctx.velocity_at_tick(
-                    self.prop, edge + k if loop_in else edge - k, ts
-                )
-            else:
-                edge_t = kfs[0].time if loop_in else kfs[-1].time
-                step = (0.001 if loop_in else -0.001) * self.prop._time_stretch
-                vel, _ = self.ctx.velocity(self.prop, edge_t + step)
-            v_edge = at(edge)
-            # A difference of two times, as AE computes it, not of ticks.
-            dt = tu / ts - edge / ts
+            # The edge value plus the velocity 0.001 s of layer time inside
+            # the keys times the layer time from the edge.
+            inside = ae_time.snap_tick(edge + 0.001 if loop_in else edge - 0.001, ts)
+            layer = self.prop._containing_layer
+            inside_t = float(layer._exact_comp_time(Fraction(inside, int(ts))))
+            vel, _ = self.ctx.velocity(self.prop, inside_t, (inside, ts))
+            v_edge = at(edge_u)
+            dt = now - edge
             if isinstance(v_edge, list):
                 return [v + vv * dt for v, vv in zip(v_edge, vel)]
             return v_edge + vel[0] * dt
-        return _loop_value(kind, loop_in, lo, hi, *divmod(delta, span), at)
+        if duration:
+            if self.prop._time_stretch < 0:
+                # A time-reversed layer holds the edge key.
+                return at(edge_u)
+            period = self._loop_period(loop_in, c, ts)
+        elif 0 < n < len(kfs):
+            span = (
+                kfs[n].time_units - first if loop_in else last - kfs[-1 - n].time_units
+            )
+            period = span / ts
+        elif n <= 0:
+            period = 0.0
+        else:
+            period = (last - first) / ts
 
-    def _loop_duration(
-        self,
-        loop_in: bool,
-        kind: str,
-        seconds: float,
-        tu: int,
-        ts: float,
-        at: Callable[[int], object],
-    ) -> object:
-        """A Duration loop. AE takes the duration in comp seconds and loops
-        in whole comp ticks at the layer timebase, each mapped to the layer
-        through its time mapping. A time-reversed layer or a negative
-        duration holds the edge key.
-        A duration of 0 reaches back to the layer's in point (loopOut) or
-        forward to its out point (loopIn)."""
-        kfs = self.prop.keyframes
+        def at_seconds(x: float) -> object:
+            return at(ae_time.snap_tick(x, ts))
+
+        return _loop_at(kind, loop_in, edge, now, period, at_seconds)
+
+    def _loop_now(self, tu: int, ts: float) -> float:
+        """The layer second a loop reads the current time at. AE maps the
+        comp time onto the layer in 32-bit time ratios, which can fall
+        between the layer's ticks (AE 2026)."""
         layer = self.prop._containing_layer
-        edge_u = kfs[0].time_units if loop_in else kfs[-1].time_units
-        if self.prop._time_stretch < 0 or seconds < 0:
-            return at(edge_u)
+        if self.ctx.comp_ratio is None or layer._stretch_factor < 0:
+            return tu / ts
+        return _ae_layer_seconds(layer, self.ctx.comp_ratio)
+
+    def _loop_period(self, loop_in: bool, seconds: float, ts: float) -> float:
+        """The layer seconds of a Duration loop. AE takes the duration in
+        comp seconds at the layer's ticks and maps it onto the layer in
+        32-bit time ratios. A duration of 0 reaches back to the layer's in
+        point (loopOut) or forward to its out point (loopIn)."""
+        kfs = self.prop.keyframes
+        ldta = self.prop._containing_layer._ldta
         base = int(ts)
-        edge = _half_up(_comp_ticks(layer, edge_u, base))
-        now = _half_up(_comp_ticks(layer, tu, base))
-        if seconds > 0:
-            span = ae_time.snap_tick(seconds, base)
+        if seconds:
+            if not -10800.0 < seconds:
+                seconds = -10800.0
+            elif seconds > 10800.0:
+                seconds = 10800.0
+            n, d = ae_time.round_double(ts * seconds), base
+            if ldta.stretch_dividend and ldta.stretch_dividend != ldta.stretch_divisor:
+                n, d = ae_time.mul_ratio(
+                    n, d, ldta.stretch_divisor, ldta.stretch_dividend
+                )
         elif loop_in:
-            span = _half_up(Fraction(layer.out_point) * base) - edge
+            n, d = ae_time.add_ratio(
+                ldta.out_point_dividend,
+                ldta.out_point_divisor,
+                -kfs[0].time_units,
+                base,
+            )
         else:
-            span = edge - _half_up(Fraction(layer.in_point) * base)
-        if span <= 0:
-            return at(edge_u)
-        if loop_in:
-            lo, hi, delta = edge, edge + span, edge - now
-        else:
-            lo, hi, delta = edge - span, edge, now - edge
-
-        def at_comp(c: int) -> object:
-            return at(_half_up(layer._exact_layer_time(Fraction(c, base)) * base))
-
-        return _loop_value(kind, loop_in, lo, hi, *divmod(delta, span), at_comp)
+            n, d = ae_time.add_ratio(
+                kfs[-1].time_units, base, -ldta.in_point_dividend, ldta.in_point_divisor
+            )
+        return n / d
 
     def _at(self, t: object, fn: str) -> float:
         """The time argument `t` of `fn`, the current time when absent."""
@@ -3470,5 +3449,5 @@ class HProp(HostObject):
         if not multi:
             return vel[0]
         if speed is None:
-            speed = math.sqrt(sum(x * x for x in vel))
+            speed = math.sqrt(ops.total(x * x for x in vel))
         return speed

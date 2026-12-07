@@ -31,11 +31,12 @@ from ..resolvers.interpolation import (
     _eased_value,
     _run_bounds,
     _run_splines,
-    _segment_curve,
     _t_on_axis,
     _value_handles,
+    segment_file_curve,
     spatial_location,
 )
+from . import ops
 from . import time_format as ae_time
 
 if TYPE_CHECKING:
@@ -233,8 +234,8 @@ def forward_difference(
     return [(b - a) * ts for a, b in zip(v0, v1)]
 
 
-def spatial_velocity(prop: Property, time: float) -> tuple[list[float], float]:
-    """Analytic `(velocity, speed)` of a motion path.
+def spatial_velocity(prop: Property, tu: int, ts: float) -> tuple[list[float], float]:
+    """Analytic `(velocity, speed)` of a motion path at layer tick `tu`.
 
     The speed is the rate along the path, arc length over the span on a
     LINEAR/LINEAR run, the distance curve's slope otherwise, 0 on a HOLD
@@ -243,7 +244,6 @@ def spatial_velocity(prop: Property, time: float) -> tuple[list[float], float]:
     speed, so it is the zero vector where the tangent vanishes (a key of a
     straight segment) while the speed is not (AE 2026)."""
     kfs = prop.keyframes
-    tu, ts = tick(prop, time)
     n = len(cast("list[float]", kfs[0]._stored_value))
     zero = [0.0] * n
     if len(kfs) < 2 or tu < kfs[0].time_units or tu > kfs[-1].time_units:
@@ -289,17 +289,14 @@ def spatial_velocity(prop: Property, time: float) -> tuple[list[float], float]:
         index, u = left, 0.0
     else:
         index, u = spatial_location(tu / ts, kfs, left, metric)
-    p0, p1, p2, p3 = _segment_curve(kfs, index)
+    # An effect point takes its direction in the fractions of the layer it is
+    # stored in (AE 2026).
+    p0, p1, p2, p3 = segment_file_curve(kfs, index)
     tangent = [
         curve_derivative_1d(p0[d], p1[d], p2[d], p3[d], u) / 3.0 for d in range(n)
     ]
-    group = prop.parent_property
-    if group is not None and group.is_effect:
-        # An effect point takes its direction in layer-normalised space, x
-        # over the layer width, y and z over its height (AE 2026).
-        layer = prop._containing_layer
-        tangent = [tangent[0] / layer.width] + [c / layer.height for c in tangent[1:]]
-    norm = math.sqrt(sum(c * c for c in tangent))
-    if norm == 0.0:
-        return tangent, speed
+    norm = math.sqrt(ops.total(c * c for c in tangent))
+    if norm < 1e-12:
+        # The rounding left at a key of a straight segment, no direction.
+        return [0.0] * n, speed
     return [(speed / norm) * c for c in tangent], speed

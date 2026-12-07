@@ -10,6 +10,9 @@ that still overflows once common factors are cancelled goes through a
 double rounded to float32. A timecode counts at its integer base, 2997
 frames per 100, 125, 50 or 250 seconds for a rate within 4/65536 of an
 NTSC rate. A frame count reads a non NTSC rate to 1/1000 fps.
+
+The same 32-bit ratio arithmetic maps a time between a comp and a
+stretched layer.
 """
 
 from __future__ import annotations
@@ -98,7 +101,13 @@ def _fits(x: int, xd: int, y: int, yd: int) -> bool:
     return xd.bit_length() + yd.bit_length() <= 32 and _bits(x) + _bits(y) <= 31
 
 
-def _mul_ratio(an: int, ad: int, bn: int, bd: int) -> tuple[int, int]:
+def _from_double(x: float) -> tuple[int, int]:
+    """A ratio from a double rounded to float32."""
+    r = Fraction(to_f4(x))
+    return r.numerator, r.denominator
+
+
+def mul_ratio(an: int, ad: int, bn: int, bd: int) -> tuple[int, int]:
     """`an/ad * bn/bd` in 32-bit ratio arithmetic. Common factors are
     cancelled once, then a product that still overflows is taken from a
     double rounded to float32."""
@@ -110,15 +119,50 @@ def _mul_ratio(an: int, ad: int, bn: int, bd: int) -> tuple[int, int]:
     x, yd = _reduce(x, yd)
     if _fits(x, xd, y, yd):
         return x * y, xd * yd
-    r = Fraction(to_f4(an / ad * (bn / bd)))
-    return r.numerator, r.denominator
+    return _from_double(an / ad * (bn / bd))
+
+
+def _sum_fits(a: int, b: int) -> bool:
+    return -0x80000000 <= a + b <= 0x7FFFFFFF
+
+
+def add_ratio(an: int, ad: int, bn: int, bd: int) -> tuple[int, int]:
+    """`an/ad + bn/bd` in 32-bit ratio arithmetic, over the least common
+    denominator. A sum that overflows is tried again with both ratios
+    reduced, then taken from a double rounded to float32."""
+    x, xd, y, yd = an, ad, bn, bd
+    while True:
+        if x == 0:
+            return y, yd
+        if y == 0:
+            return x, xd
+        if xd == yd:
+            if _sum_fits(x, y):
+                return x + y, xd
+        else:
+            g = _gcd(xd, yd)
+            m = yd // g
+            k = xd // g
+            if (
+                m.bit_length() + xd.bit_length() <= 32
+                and m.bit_length() + _bits(x) <= 31
+                and k.bit_length() + _bits(y) <= 31
+                and _sum_fits(m * x, k * y)
+            ):
+                return m * x + k * y, m * xd
+        gx = _gcd(abs(x), xd)
+        x, xd = x // gx, xd // gx
+        gy = _gcd(abs(y), yd)
+        y, yd = y // gy, yd // gy
+        if gx == 1 and gy == 1:
+            return _from_double(an / ad + bn / bd)
 
 
 def _count(ticks: int, scale: int, num: int, den: int, up: bool) -> int:
     """Frames of `num/den` seconds in `ticks/scale` seconds, `ticks` a
     magnitude, INT_MIN when its negation overflows. The ratio is read as
     unsigned 32 bits."""
-    n, d = _mul_ratio(ticks, scale, den, num)
+    n, d = mul_ratio(ticks, scale, den, num)
     if n == 0:
         return 0
     n &= _MASK
