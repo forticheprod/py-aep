@@ -130,6 +130,7 @@ if TYPE_CHECKING:
     from ..items.folder import FolderItem
     from ..items.footage import FootageItem
     from ..layers.av_layer import AVLayer
+    from ..layers.layer import Layer
     from ..project import Project
     from .mask_property_group import MaskPropertyGroup
     from .property_group import PropertyGroup
@@ -3076,9 +3077,12 @@ class Property(PropertyBase):
             time: The time in seconds; a floating-point value. The beginning
                 of the composition is 0.
         """
+        # AE measures in the layer's ticks, a tie going to the earlier key
+        # (AE 2026, a -150 % layer and layers with protected regions).
+        units = self._keyframe_units_at(time)
         return min(
             range(len(self.keyframes)),
-            key=lambda i: abs(self.keyframes[i].time - time),
+            key=lambda i: abs(self.keyframes[i].time_units - units),
         )
 
     def nearest_key(self, time: float) -> Keyframe:
@@ -3492,7 +3496,19 @@ class Property(PropertyBase):
         are per layer second and a negatively stretched layer's keyframes
         only ascend here.
         """
+        layer = self._regions_layer()
+        if layer is not None and math.isfinite(time):
+            return float(layer._exact_layer_time(Fraction(time)))
         return (time - self._start_time_offset) / self._time_stretch
+
+    def _regions_layer(self) -> Layer | None:
+        """The containing layer when protected regions map its time, see
+        `Layer._protected_regions`, else None."""
+        try:
+            layer = self._containing_layer
+        except ValueError:
+            return None
+        return layer if layer._protected_regions() is not None else None
 
     def _inert_dimensions(self) -> frozenset[int]:
         """Value indices the owning layer ignores.

@@ -9,7 +9,7 @@ from py_aep.enums import AutoOrientType, Label, LayerType
 
 from ...ae_version import ae_writes
 from ...binary.chunk import ListChunk
-from ...binary.composition_chunks import layer_timebase, rescale_ticks
+from ...binary.composition_chunks import frame_grid, layer_timebase, rescale_ticks
 from ...binary.item_chunks import CmtaChunk
 from ...binary.mutations import (
     build_gide_list,
@@ -31,6 +31,7 @@ from ...binary.utils import (
 from ...parsers.effect import _effect_instances, rehome_effect_definitions
 from ...parsers.property import parse_properties
 from ...parsers.utils import get_chunks_by_match_name, get_match_name_runs
+from ...resolvers.protected_regions import Regions, runs
 from ...resolvers.transform import (
     Mat4,
     aspect_scale,
@@ -620,16 +621,72 @@ class Layer(PropertyGroup):
         """Layer time of a composition `time`, from the stored ratios.
 
         The same mapping as `(time - _time_origin) / _stretch_factor`,
-        without the rounding of floats.
+        without the rounding of floats, except on a precomp layer with
+        protected regions, see `_protected_regions`.
         """
+        regions = self._protected_regions()
+        if regions is not None:
+            ldta = self._ldta
+            start = Fraction(ldta.start_time_dividend, ldta.start_time_divisor)
+            layer = regions.to_layer(time - start)
+            if layer is not None:
+                return layer - Fraction(1, 3000) if regions.num < 0 else layer
         factor, origin = self._exact_time_mapping()
         return (time - origin) / factor
 
     def _exact_comp_time(self, time: Fraction) -> Fraction:
         """Composition time of a layer `time`, the inverse of
         `_exact_layer_time`."""
+        regions = self._protected_regions()
+        if regions is not None:
+            ldta = self._ldta
+            later = time + Fraction(1, 3000) if regions.num < 0 else time
+            comp = regions.to_comp(later)
+            if comp is not None:
+                return comp + Fraction(
+                    ldta.start_time_dividend, ldta.start_time_divisor
+                )
         factor, origin = self._exact_time_mapping()
         return time * factor + origin
+
+    def _protected_regions(self) -> Regions | None:
+        """How time maps on a stretched precomp layer whose own markers hold
+        protected regions, None on any other layer.
+
+        After Effects reads the regions from the layer's markers, not from
+        its source composition. A protected-region marker added to the
+        source after it was nested leaves the layer's time alone (measured
+        on AE 2026).
+        """
+        ldta = self._ldta
+        num, den = ldta.stretch_dividend, ldta.stretch_divisor
+        if not num or num == den or (num == -1 and den == 1):
+            return None
+        # Circular: models.items.composition -> models.layers -> layer
+        from ..items.composition import CompItem  # noqa: PLC0415
+
+        source = self._source_item
+        if not isinstance(source, CompItem):
+            return None
+        marker = self.marker
+        if marker is None:
+            return None
+        markers = []
+        for keyframe in marker.keyframes:
+            nmhd = cast("MarkerValue", keyframe.value)._nmhd
+            if nmhd.protected_region and nmhd.duration_value > 0:
+                markers.append(
+                    (keyframe.time_units, nmhd.duration_value, nmhd.duration_scale)
+                )
+        if not markers:
+            return None
+        cdta = source._cdta
+        scale = cdta.duration_divisor
+        duration = cdta.duration_dividend
+        timebase, units = frame_grid(self.containing_comp.frame_rate)
+        frame = math.floor(scale / timebase * units + 0.5)
+        found = runs(markers, int(marker._layer_timebase), duration, scale)
+        return Regions(found, (num, den), duration, scale, frame)
 
     def _exact_time_mapping(self) -> tuple[Fraction, Fraction]:
         """`(_stretch_factor, _time_origin)` from the stored ratios."""
@@ -651,7 +708,8 @@ class Layer(PropertyGroup):
         `|stretch| / 100 / 3000` s before the start time (1.2995 s for a
         -150 % layer starting at 1.3 s), as After Effects reports it.
         """
-        return self._time_origin + self._ldta.in_point * self._stretch_factor
+        ldta = self._ldta
+        return self._comp_point(ldta.in_point_dividend, ldta.in_point_divisor)
 
     @in_point.setter
     def in_point(self, value: float) -> None:
@@ -666,7 +724,14 @@ class Layer(PropertyGroup):
         On a time-reversed layer the out point is the earlier end (see
         [in_point][]).
         """
-        return self._time_origin + self._ldta.out_point * self._stretch_factor
+        ldta = self._ldta
+        return self._comp_point(ldta.out_point_dividend, ldta.out_point_divisor)
+
+    def _comp_point(self, dividend: int, divisor: int) -> float:
+        """Composition time of an in or out point stored in layer time."""
+        if self._protected_regions() is not None:
+            return float(self._exact_comp_time(Fraction(dividend, divisor)))
+        return self._time_origin + dividend / divisor * self._stretch_factor
 
     @out_point.setter
     def out_point(self, value: float) -> None:
@@ -1269,8 +1334,10 @@ class Layer(PropertyGroup):
         layer, 1 / 36864 s stays put at 150 %).
         """
         timebase = self._layer_timebase()
-        snapped = math.floor(value * timebase + 0.5) / timebase
-        return (snapped - self._time_origin) / self._stretch_factor
+        ticks = math.floor(value * timebase + 0.5)
+        if self._protected_regions() is not None:
+            return float(self._exact_layer_time(Fraction(ticks, int(timebase))))
+        return (ticks / timebase - self._time_origin) / self._stretch_factor
 
     def _set_raw_in_point(self, value: float) -> None:
         """Write a new in_point (comp time) to the binary chunk."""

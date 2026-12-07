@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import TYPE_CHECKING, cast
 
 from py_aep.enums import KeyframeInterpolationType, Label
@@ -1182,6 +1183,13 @@ class Keyframe:
         seconds = self._layer_time
         prop = self._property
         if prop is not None:
+            layer = prop._regions_layer()
+            if layer is not None:
+                return float(
+                    layer._exact_comp_time(
+                        Fraction(self.time_units, int(self._timebase))
+                    )
+                )
             # Ticks are layer time; a stretched layer maps them onto the
             # composition timeline by its stretch factor.
             seconds = seconds * prop._time_stretch + prop._start_time_offset
@@ -1199,6 +1207,11 @@ class Keyframe:
                 "set roving to False before moving it"
             )
         prop = self._property
+        layer = prop._regions_layer() if prop is not None else None
+        if layer is not None:
+            seconds = float(layer._exact_layer_time(Fraction(value)))
+            self._set_time_units(round(seconds * self._timebase))
+            return
         offset = prop._start_time_offset if prop is not None else 0.0
         stretch = prop._time_stretch if prop is not None else 1.0
         self._set_time_units(round((value - offset) / stretch * self._timebase))
