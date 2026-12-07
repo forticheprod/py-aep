@@ -3752,8 +3752,182 @@ _TRANSFORM_FIXED_DEFAULTS: dict[str, float | list[float]] = {
 }
 
 
+# A paint stroke, "ADBE Paint Atom", and its groups. The file keeps what a
+# stroke sets, AE lists them all (AE 2026, a stroke added by script and the
+# drawn strokes of an ExtendScript export). Its Path value is built by
+# `Property.value`.
+_PAINT_ATOM_SPECS: list[PropSpec | GroupSpec] = [
+    _spec(
+        "ADBE Paint Transfer Mode",
+        "Blending Mode",
+        1.0,
+        PropertyValueType.OneD,
+        min_value=1,
+        max_value=31,
+        can_vary_over_time=False,
+    ),
+    _spec(
+        "ADBE Paint Duration",
+        "Duration",
+        [0.0, 0.0],
+        PropertyValueType.TwoD,
+        can_vary_over_time=False,
+    ),
+    _spec(
+        "ADBE Paint Shape",
+        "Path",
+        None,
+        PropertyValueType.CUSTOM_VALUE,
+        is_spatial=True,
+    ),
+    GroupSpec("ADBE Paint Properties", "Stroke Options"),
+    GroupSpec("ADBE Paint Transform", "Transform"),
+    GroupSpec("ADBE Paint Nibbler Group", "Strokes"),
+]
+
+_PAINT_PROPERTIES_SPECS: list[PropSpec] = [
+    _spec(
+        "ADBE Paint Begin",
+        "Start",
+        0.0,
+        PropertyValueType.OneD,
+        min_value=0,
+        max_value=100,
+    ),
+    _spec(
+        "ADBE Paint End",
+        "End",
+        100.0,
+        PropertyValueType.OneD,
+        min_value=0,
+        max_value=100,
+    ),
+    _spec(
+        "ADBE Paint Color",
+        "Color",
+        [1.0, 0.0, 0.0, 1.0],
+        PropertyValueType.COLOR,
+        min_value=_COLOR_MIN,
+        max_value=_COLOR_MAX,
+    ),
+    _spec(
+        "ADBE Paint Diameter",
+        "Diameter",
+        13.0,
+        PropertyValueType.OneD,
+        min_value=1,
+        max_value=2500,
+    ),
+    _spec("ADBE Paint Angle", "Angle", 0.0, PropertyValueType.OneD),
+    _spec(
+        "ADBE Paint Hardness",
+        "Hardness",
+        0.0,
+        PropertyValueType.OneD,
+        min_value=0,
+        max_value=100,
+    ),
+    _spec(
+        "ADBE Paint Roundness",
+        "Roundness",
+        100.0,
+        PropertyValueType.OneD,
+        min_value=0,
+        max_value=100,
+    ),
+    _spec(
+        "ADBE Paint Tip Spacing",
+        "Spacing",
+        25.0,
+        PropertyValueType.OneD,
+        min_value=1,
+        max_value=1000,
+    ),
+    _spec(
+        "ADBE Paint Target Channels",
+        "Channels",
+        1.0,
+        PropertyValueType.OneD,
+        min_value=1,
+        max_value=3,
+        can_vary_over_time=False,
+    ),
+    _spec(
+        "ADBE Paint Opacity",
+        "Opacity",
+        100.0,
+        PropertyValueType.OneD,
+        min_value=0,
+        max_value=100,
+    ),
+    _spec(
+        "ADBE Paint Flow",
+        "Flow",
+        100.0,
+        PropertyValueType.OneD,
+        min_value=0,
+        max_value=100,
+    ),
+    _spec(
+        "ADBE Paint Clone Layer",
+        "Clone Source",
+        0,
+        PropertyValueType.LAYER_INDEX,
+        can_vary_over_time=False,
+    ),
+    _spec(
+        "ADBE Paint Clone Position",
+        "Clone Position",
+        [0.0, 0.0],
+        PropertyValueType.TwoD_SPATIAL,
+    ),
+    _spec(
+        "ADBE Paint Clone Time",
+        "Clone Time",
+        0.0,
+        PropertyValueType.OneD,
+        min_value=-10800,
+        max_value=10800,
+    ),
+    _spec(
+        "ADBE Paint Clone Time Shift",
+        "Clone Time Shift",
+        0.0,
+        PropertyValueType.OneD,
+        min_value=-10800,
+        max_value=10800,
+    ),
+    _spec(
+        "ADBE Paint Clone Source Type",
+        "Clone Source Type",
+        1.0,
+        PropertyValueType.OneD,
+        min_value=1,
+        max_value=2,
+        can_vary_over_time=False,
+    ),
+]
+
+_PAINT_TRANSFORM_SPECS: list[PropSpec] = [
+    _spec(
+        "ADBE Paint Anchor Point",
+        "Anchor Point",
+        [0.0, 0.0],
+        PropertyValueType.TwoD_SPATIAL,
+    ),
+    _spec(
+        "ADBE Paint Position", "Position", [0.0, 0.0], PropertyValueType.TwoD_SPATIAL
+    ),
+    _spec("ADBE Paint Scale", "Scale", [100.0, 100.0], PropertyValueType.TwoD),
+    _spec("ADBE Paint Rotation", "Rotation", 0.0, PropertyValueType.OneD),
+]
+
+
 # Mapping from group match_name to ordered list of child property specs.
 _GROUP_CHILD_SPECS: dict[str, Sequence[PropSpec | GroupSpec]] = {
+    "ADBE Paint Atom": _PAINT_ATOM_SPECS,
+    "ADBE Paint Properties": _PAINT_PROPERTIES_SPECS,
+    "ADBE Paint Transform": _PAINT_TRANSFORM_SPECS,
     "ADBE Effect Built In Params": _COMPOSITING_OPTIONS_SPECS,
     "ADBE Mask Atom": _MASK_ATOM_SPECS,
     "ADBE Blend Options Group": _BLEND_OPTIONS_SPECS,

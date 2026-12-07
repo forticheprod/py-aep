@@ -116,6 +116,7 @@ def _parse_shape_shap(
     shap_chunk: ListChunk,
     layer: Layer | None,
     mask_path: Property | None,
+    paint: bool = False,
 ) -> Shape:
     """Parse a single shape path from a `shap` LIST chunk.
 
@@ -141,6 +142,8 @@ def _parse_shape_shap(
         mask_path: The Mask Path property this shape is a value of (its
             mask's RotoBezier switch decides the reported tangents), or
             `None` for a shape-layer path.
+        paint: Whether this is a paint stroke's Path, stored against the
+            layer's size like a mask shape.
 
     Returns:
         A [Shape][] with absolute coordinates and tangent offsets.
@@ -150,7 +153,7 @@ def _parse_shape_shap(
             would silently yield raw normalized coordinates.
     """
     is_mask_shape = mask_path is not None
-    if is_mask_shape and layer is None:
+    if (is_mask_shape or paint) and layer is None:
         raise ValueError("a mask shape must be parsed with its owning layer")
     shph_chunk = cast(
         "ShphChunk", find_by_type(chunks=shap_chunk.chunks, chunk_type="shph")
@@ -187,9 +190,10 @@ def _parse_shape_shap(
         _shph=shph_chunk,
         _points=points,
         _is_mask=is_mask_shape,
-        _layer=layer if is_mask_shape else None,
+        _layer=layer if is_mask_shape or paint else None,
         _omtn=omtn,
         _mask_path=mask_path,
+        _paint=paint,
         feather_points=feather_points,
     )
 
@@ -232,7 +236,12 @@ def parse_shape(
     )
 
     prop._wrapper = oms_chunk
-    prop._property_value_type = PropertyValueType.SHAPE
+    # A paint stroke's Path holds a path, but ExtendScript gives it no value
+    # type of its own (AE 2026).
+    paint = match_name == "ADBE Paint Shape"
+    prop._property_value_type = (
+        PropertyValueType.CUSTOM_VALUE if paint else PropertyValueType.SHAPE
+    )
     # Shape properties always carry a value (from omks), even though
     # tdb4 may report no_value=True (a static shape's cdat is the empty
     # 4-byte form).
@@ -244,7 +253,7 @@ def parse_shape(
         prop._kf_value_container = omks_chunk
         mask_path = prop if match_name == "ADBE Mask Shape" else None
         shape_values = [
-            _parse_shape_shap(shap_chunk, layer, mask_path)
+            _parse_shape_shap(shap_chunk, layer, mask_path, paint)
             for shap_chunk in filter_by_list_type(
                 chunks=omks_chunk.chunks, list_type="shap"
             )

@@ -1502,6 +1502,7 @@ def interpolate_shapes(start: Shape, end: Shape, progress: float) -> Shape | Non
         _is_mask=start._is_mask,
         _layer=start._layer,
         _mask_path=start._mask_path,
+        _paint=start._paint,
     )
     # The blend owns its points.
     blended._detached = True

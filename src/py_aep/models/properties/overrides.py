@@ -151,6 +151,7 @@ _ISSPATIAL_OVERRIDES: dict[str, bool] = {
     "ADBE Fill-0002": True,  # Fill > Color
     "ADBE Mask Shape": True,
     "ADBE Vector Shape": True,  # shape-layer Path
+    "ADBE Paint Shape": True,  # paint stroke Path
     "ADBE Shadow Color": True,
     "ADBE Vector Fill Color": True,
     # Text-animator color properties report isSpatial=True in AE.
