@@ -77,6 +77,8 @@ SETS = {
     "ae_truth_r1": "members",
     "ae_truth_r2": "members",
     "ae_truth_r3": "members",
+    "ae_truth_p23": "times",
+    "ae_truth_p23b": "times",
 }
 
 

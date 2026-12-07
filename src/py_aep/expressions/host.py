@@ -581,9 +581,7 @@ class EvalContext:
         # comp, snapped at the layer's own timebase, twice (AE 2026, a
         # 200 % and a -100 % layer).
         time = _held_time(time)
-        # The comp time as AE holds it, a 32-bit time ratio, None on a
-        # time-reversed layer.
-        self.comp_ratio: tuple[int, int] | None = None
+        # The comp time as AE holds it, a 32-bit time ratio.
         if prop._time_stretch == 1.0 and prop._start_time_offset == 0.0:
             self.time = snap_round(time, self.tb)
             self.comp_ratio = (ae_time.snap_tick(time, self.tb), self.tb)
@@ -592,8 +590,7 @@ class EvalContext:
             layer_ticks = round(prop._evaluated_layer_time(time) * base)
             comp_time = self.layer._exact_comp_time(Fraction(layer_ticks, base))
             self.time = float(comp_time)
-            if prop._time_stretch > 0:
-                self.comp_ratio = _ae_comp_time(self.layer, layer_ticks, base)
+            self.comp_ratio = _ae_comp_time(self.layer, layer_ticks, base)
         self._key_cache: dict = {}
         self.random_seed: float | None = None
         self.layer_id = int(self.layer._ldta.layer_id)
@@ -2709,24 +2706,59 @@ class HGroup(HostObject):
         return wrap(self.ctx, child)
 
 
+def _stretch_ratio(layer: Layer) -> tuple[int, int] | None:
+    """The layer's stretch as a ratio, None at 100 %."""
+    ldta = layer._ldta
+    num, den = ldta.stretch_dividend, ldta.stretch_divisor
+    if not num or num == den:
+        return None
+    return num, den
+
+
+def _recip(ratio: tuple[int, int]) -> tuple[int, int]:
+    """The reciprocal of a ratio, the sign on the numerator."""
+    num, den = ratio
+    return (den, num) if num > 0 else (-den, -num)
+
+
 def _ae_comp_time(layer: Layer, tick: int, base: int) -> tuple[int, int]:
-    """Comp time of a layer tick as AE holds it, in 32-bit time ratios."""
+    """Comp time of a layer tick as AE holds it, in 32-bit time ratios. A
+    time-reversed layer's time is 1/3000 s later first."""
+    if layer._protected_regions() is not None:
+        t = layer._exact_comp_time(Fraction(tick, base))
+        return t.numerator, t.denominator
     ldta = layer._ldta
     n, d = tick, base
-    if ldta.stretch_dividend and ldta.stretch_dividend != ldta.stretch_divisor:
-        n, d = ae_time.mul_ratio(n, d, ldta.stretch_dividend, ldta.stretch_divisor)
+    stretch = _stretch_ratio(layer)
+    if ldta.stretch_dividend < 0:
+        n, d = ae_time.add_ratio(n, d, 1, 3000)
+    if stretch is not None:
+        n, d = ae_time.mul_ratio(n, d, *stretch)
     return ae_time.add_ratio(n, d, ldta.start_time_dividend, ldta.start_time_divisor)
+
+
+def _round_trip_tick(layer: Layer, tick: int, base: int) -> int:
+    """The layer tick AE evaluates layer tick `tick` at, mapped to the comp
+    and back."""
+    t = layer._exact_layer_time(layer._exact_comp_time(Fraction(tick, base)))
+    return math.floor(t * base + Fraction(1, 2))
 
 
 def _ae_layer_seconds(layer: Layer, comp_time: tuple[int, int]) -> float:
     """Layer seconds of a comp time, mapped as AE maps it, in 32-bit time
-    ratios that can fall between the layer's ticks."""
+    ratios that can fall between the layer's ticks. A time-reversed layer's
+    time is 1/3000 s earlier last."""
+    if layer._protected_regions() is not None:
+        return float(layer._exact_layer_time(Fraction(*comp_time)))
     ldta = layer._ldta
     n, d = ae_time.add_ratio(
         comp_time[0], comp_time[1], -ldta.start_time_dividend, ldta.start_time_divisor
     )
-    if ldta.stretch_dividend and ldta.stretch_dividend != ldta.stretch_divisor:
-        n, d = ae_time.mul_ratio(n, d, ldta.stretch_divisor, ldta.stretch_dividend)
+    stretch = _stretch_ratio(layer)
+    if stretch is not None:
+        n, d = ae_time.mul_ratio(n, d, *_recip(stretch))
+    if ldta.stretch_dividend < 0:
+        n, d = ae_time.add_ratio(n, d, -1, 3000)
     return n / d
 
 
@@ -3289,23 +3321,30 @@ class HProp(HostObject):
         n = len(kfs) if c == 0 else int(c)
         if len(kfs) < 2:
             return self.value_at(t)
-        tu, ts = ae_keys.tick(self.prop, t)
+        _, ts = ae_keys.tick(self.prop, t)
         first = kfs[0].time_units
         last = kfs[-1].time_units
         edge_u = first if loop_in else last
         edge = edge_u / ts
-        now = self._loop_now(tu, ts)
-        if loop_in and edge <= now or not loop_in and now <= edge:
-            return self.value_at(t)
+        now = self._loop_now()
+        layer = self.prop._containing_layer
+        # AE reads a layer time through the comp time, which protected
+        # regions round.
+        regions = layer._protected_regions() is not None
+
+        def tick_of(u: int) -> int:
+            return _round_trip_tick(layer, u, int(ts)) if regions else u
 
         def at(u: int) -> object:
-            return self.ctx.pre_value_at_tick(self.prop, u, ts)
+            return self.ctx.pre_value_at_tick(self.prop, tick_of(u), ts)
 
+        if loop_in and edge <= now or not loop_in and now <= edge:
+            return at(ae_time.snap_tick(now, ts)) if regions else self.value_at(t)
         if kind == "continue":
             # The edge value plus the velocity 0.001 s of layer time inside
             # the keys times the layer time from the edge.
             inside = ae_time.snap_tick(edge + 0.001 if loop_in else edge - 0.001, ts)
-            layer = self.prop._containing_layer
+            inside = tick_of(inside)
             inside_t = float(layer._exact_comp_time(Fraction(inside, int(ts))))
             vel, _ = self.ctx.velocity(self.prop, inside_t, (inside, ts))
             v_edge = at(edge_u)
@@ -3314,9 +3353,6 @@ class HProp(HostObject):
                 return [v + vv * dt for v, vv in zip(v_edge, vel)]
             return v_edge + vel[0] * dt
         if duration:
-            if self.prop._time_stretch < 0:
-                # A time-reversed layer holds the edge key.
-                return at(edge_u)
             period = self._loop_period(loop_in, c, ts)
         elif 0 < n < len(kfs):
             span = (
@@ -3333,22 +3369,21 @@ class HProp(HostObject):
 
         return _loop_at(kind, loop_in, edge, now, period, at_seconds)
 
-    def _loop_now(self, tu: int, ts: float) -> float:
+    def _loop_now(self) -> float:
         """The layer second a loop reads the current time at. AE maps the
         comp time onto the layer in 32-bit time ratios, which can fall
         between the layer's ticks (AE 2026)."""
-        layer = self.prop._containing_layer
-        if self.ctx.comp_ratio is None or layer._stretch_factor < 0:
-            return tu / ts
-        return _ae_layer_seconds(layer, self.ctx.comp_ratio)
+        return _ae_layer_seconds(self.prop._containing_layer, self.ctx.comp_ratio)
 
     def _loop_period(self, loop_in: bool, seconds: float, ts: float) -> float:
         """The layer seconds of a Duration loop. AE takes the duration in
         comp seconds at the layer's ticks and maps it onto the layer in
-        32-bit time ratios. A duration of 0 reaches back to the layer's in
-        point (loopOut) or forward to its out point (loopIn)."""
+        32-bit time ratios, negative on a time-reversed layer. A duration of
+        0 reaches back to the layer's in point (loopOut) or forward to its
+        out point (loopIn)."""
+        layer = self.prop._containing_layer
         kfs = self.prop.keyframes
-        ldta = self.prop._containing_layer._ldta
+        ldta = layer._ldta
         base = int(ts)
         if seconds:
             if not -10800.0 < seconds:
@@ -3356,10 +3391,9 @@ class HProp(HostObject):
             elif seconds > 10800.0:
                 seconds = 10800.0
             n, d = ae_time.round_double(ts * seconds), base
-            if ldta.stretch_dividend and ldta.stretch_dividend != ldta.stretch_divisor:
-                n, d = ae_time.mul_ratio(
-                    n, d, ldta.stretch_divisor, ldta.stretch_dividend
-                )
+            stretch = _stretch_ratio(layer)
+            if stretch is not None:
+                n, d = ae_time.mul_ratio(n, d, *_recip(stretch))
         elif loop_in:
             n, d = ae_time.add_ratio(
                 ldta.out_point_dividend,
