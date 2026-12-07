@@ -99,7 +99,6 @@ from .overrides import (
     _ALWAYS_MODIFIED,
     _CANVARY_OVERRIDES,
     _ISSPATIAL_OVERRIDES,
-    _NAME_OVERRIDES,
     _PLACEHOLDER_UNBOUNDED,
     _TEXT_PATH_OPTIONS,
     _UNBOUNDED_MATCH_NAMES,
@@ -634,9 +633,6 @@ class Property(PropertyBase):
     @property
     def name(self) -> str:
         """Display name of the property. Read / Write."""
-        override = _NAME_OVERRIDES.get(self.match_name)
-        if override is not None:
-            return override
         # Active variable-font axes display as e.g. "Font Axis Weight".
         # AE stores the name (from the font's axis name table) in a vfdn
         # sibling chunk; fall back to mapping the registered OpenType
