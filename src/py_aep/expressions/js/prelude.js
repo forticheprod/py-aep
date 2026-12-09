@@ -97,8 +97,10 @@ var __FN_MEMBERS = { call: 1, apply: 1, bind: 1 };
 var __INDEX = /^(0|[1-9][0-9]*)$/;
 function __proxy(ref) {
   var id = ref.__h, plain = ref.__o === 1;
-  // Most AE objects are callable (`thisLayer("Opacity")`), a comp is not.
-  var target = plain ? {} : function () {};
+  // Most AE objects are callable (`thisLayer("Opacity")`), a comp is not. A
+  // bound function has no `prototype`, `arguments` or `caller` of its own,
+  // which the traps would have to report as they are.
+  var target = plain ? {} : function () {}.bind(null);
   // A member read twice is the same object, so is a call made twice with
   // the same arguments on the JavaScript engine, not on the legacy one
   // (AE 2026, members added to `transform`, `layer("A")`, `key(1)`).
@@ -124,6 +126,8 @@ function __proxy(ref) {
         var cls = __classOf(ref.__t);
         if (cls) return cls;
       }
+      // Its class's name on the JavaScript engine (AE 2026).
+      if (k === 'className' && !__legacy) return ref.__t;
       if (__own.call(members, k)) return members[k];
       var r = __decode(__py_get(id, String(k)));
       if (__isProxy(r)) members[k] = r;
@@ -953,6 +957,7 @@ function __checkSrc(src) {
   // On the legacy engine what the code declares at its top level is found
   // as the expression's own top-level names are.
   if (__legacy) {
+    __src = src;
     __lcheckAll(ast);
     var name = __textEval ? __topConst(ast) : null;
     if (name) __lredeclared(name);
@@ -1065,7 +1070,11 @@ function __constAsVar(src) {
   }
   return out + src.slice(pos);
 }
-function __isConst(node) { return node.type === 'VariableDeclaration' && __src.startsWith(__CONST_MARK, node.start); }
+// A `const`, marked in the expression's rewritten source, plain in code `eval`
+// runs.
+function __isConst(node) {
+  return node.type === 'VariableDeclaration' && (node.kind === 'const' || __src.startsWith(__CONST_MARK, node.start));
+}
 // The top-level `const` names of the expression being rewritten.
 var __constNames = {};
 // A `var` of a top-level `const` name keeps its value, an assignment gives

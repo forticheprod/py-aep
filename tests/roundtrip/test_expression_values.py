@@ -936,7 +936,8 @@ def test_orientation_blend_matches_after_effects(
 def test_path_rates_are_not_evaluated(comp_f: CompItem) -> None:
     expr = '"" + thisComp.layer("FMSK").mask(1).maskPath.velocity'
     text = _prop(comp_f, *_TEXT)
-    assert _run(text, expr, _JS) == "E:velocity of a path is not supported"
+    # A path has no velocity (AE 2026).
+    assert _run(text, expr, _JS) == "undefined"
     assert _run(text, expr, _ES) == (
         f"E:property or method named ‘velocity’ in Class ‘PathProperty’ {_NOT_FOUND}"
     )
