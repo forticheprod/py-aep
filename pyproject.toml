@@ -54,6 +54,9 @@ docs = [
     "pymdown-extensions>=10.0; python_version >= '3.11'",
     "ruff>=0.1; python_version >= '3.11'",
 ]
+expressions = [
+    "nodejs-wheel-binaries>=22.13",
+]
 
 [project.urls]
 Repository = "https://github.com/forticheprod/py-aep"

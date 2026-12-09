@@ -23,6 +23,7 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from py_aep import parse
+from py_aep.models.properties.property import Property
 
 if TYPE_CHECKING:
     from typing import Any
@@ -201,7 +202,7 @@ def _to_dict(obj: Any, memo: dict[int, tuple[Any, Any]]) -> Any:
             if name in SKIP_FIELDS:
                 continue
             try:
-                value = getattr(obj, name)
+                value = _read(obj, name)
             except (AttributeError, KeyError):  # missing chunk or field
                 continue
             result[name] = _to_dict(value, memo)
@@ -210,12 +211,19 @@ def _to_dict(obj: Any, memo: dict[int, tuple[Any, Any]]) -> Any:
             if name in result:
                 continue
             try:
-                value = getattr(obj, name)
+                value = _read(obj, name)
             except (AttributeError, KeyError):  # missing chunk or field
                 continue
             result[name] = _to_dict(value, memo)
         return result
     return obj
+
+
+def _read(obj: Any, name: str) -> Any:
+    # A property's value before its expression, which needs no Node.
+    if name == "value" and isinstance(obj, Property):
+        return obj._pre_expression_value(obj._comp_time())
+    return getattr(obj, name)
 
 
 def get_enum_value(val: Any) -> Any:
