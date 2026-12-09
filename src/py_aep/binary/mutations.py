@@ -420,6 +420,31 @@ def build_parallel_ldat_item(
     return item
 
 
+_PAINT_VERTEX_TIME = 0.01
+
+
+def _build_pnts(n_verts: int) -> ListChunk:
+    """Build the brush dynamics `LIST:pnts` of a paint stroke's path.
+
+    AE 2026 refuses to open a paint stroke's path without one. Each vertex
+    is drawn 0.01 s after the previous one, as in the two-vertex strokes of
+    the production samples, and every channel holds AE's unchanged values.
+    """
+    end = max(n_verts - 1, 0) * _PAINT_VERTEX_TIME
+    times = b""
+    for i in range(n_verts):
+        times += struct.pack(">dd", i * _PAINT_VERTEX_TIME, float(i))
+    chunks = [
+        Chunk(chunk_type="tmds", data=times),
+        Chunk(chunk_type="tpsp", data=struct.pack(">dBdB", 0.0, 0, end, 1)),
+    ]
+    for tag in ("dmtr", "opct", "flow", "angl", "rndn"):
+        value = 0.0 if tag == "angl" else 1.0
+        data = struct.pack(">dfdf", 0.0, value, end, value)
+        chunks.append(Chunk(chunk_type=tag, data=data))
+    return ListChunk(list_type="pnts", chunks=chunks)
+
+
 def build_shap(
     bbox: tuple[float, float, float, float],
     *,
@@ -427,6 +452,7 @@ def build_shap(
     points: list[ShapePoint],
     tensions: list[float] | None = None,
     feather_points: list[FeatherPointItem] | None = None,
+    paint: bool = False,
 ) -> ListChunk:
     """Build a `shap` LIST chunk: `shph` + point `LIST:list` + `omtn`, then
     an `fth5` when the path has feather points (the order AE writes).
@@ -435,6 +461,7 @@ def build_shap(
     `points` are the normalized bezier control points (3 per vertex);
     `tensions` the per-vertex RotoBezier tensions (empty `omtn` when
     `None`); `feather_points` are copied, so the source keeps its own.
+    With `paint`, a paint stroke's path, a `LIST:pnts` comes before the `omtn`.
     """
     shph = ShphChunk()
     shph.open = open_path
@@ -452,6 +479,8 @@ def build_shap(
     inner = ListChunk(list_type="list", chunks=[lhd3, ldat])
     omtn = OmtnChunk(tensions=[TensionItem(value=t) for t in tensions or []])
     chunks: list[Chunk] = [shph, inner, omtn]
+    if paint:
+        chunks.insert(2, _build_pnts(n_verts))
     if feather_points:
         chunks.append(Fth5Chunk(points=[evolve(fp) for fp in feather_points]))
     return ListChunk(list_type="shap", chunks=chunks)

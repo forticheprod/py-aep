@@ -22,13 +22,14 @@ _STRUCT_CACHE: dict[str, struct.Struct] = {}
 
 _INT32_MIN = -(2**31)
 _INT32_MAX = 2**31 - 1
+_UINT32_MAX = 2**32 - 1
 
 #: Seconds between the Mac epoch (1904-01-01) AE stamps file and item times
 #: with and the Unix epoch.
 MAC_EPOCH_OFFSET = 2082844800
 
 
-def to_dividend_divisor(value: float) -> tuple[int, int]:
+def to_dividend_divisor(value: float | Fraction) -> tuple[int, int]:
     """Split `value` into the `(dividend, divisor)` integers AE stores for its
     time / ratio fields.
 
@@ -37,7 +38,7 @@ def to_dividend_divisor(value: float) -> tuple[int, int]:
     unsigned-32-bit divisor. The denominator is capped from the value's
     magnitude so the dividend always fits int32: precision degrades gracefully
     for very large values rather than overflowing `struct.pack` and silently
-    truncating the saved file.
+    truncating the saved file. A `Fraction` that fits is stored as it is.
 
     Raises:
         ValueError: If the value's whole part alone cannot fit int32 (about 68
@@ -47,6 +48,12 @@ def to_dividend_divisor(value: float) -> tuple[int, int]:
         raise ValueError(
             f"ratio value {value} is out of range (must be within +/-{_INT32_MAX})"
         )
+    if (
+        isinstance(value, Fraction)
+        and _INT32_MIN <= value.numerator <= _INT32_MAX
+        and value.denominator <= _UINT32_MAX
+    ):
+        return value.numerator, value.denominator
     # |dividend| ~= |value| * denominator, so capping the denominator at
     # INT32_MAX // (|value| + 2) keeps the dividend strictly inside int32.
     max_denominator = max(1, _INT32_MAX // (int(abs(value)) + 2))

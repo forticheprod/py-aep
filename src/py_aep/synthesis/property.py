@@ -3772,6 +3772,8 @@ _PAINT_ATOM_SPECS: list[PropSpec | GroupSpec] = [
         [0.0, 0.0],
         PropertyValueType.TwoD,
         can_vary_over_time=False,
+        # As AE 2026 writes it when a script sets it.
+        hint_bounds=(-32000.0, 32000.0),
     ),
     _spec(
         "ADBE Paint Shape",
@@ -3817,6 +3819,8 @@ _PAINT_PROPERTIES_SPECS: list[PropSpec] = [
         PropertyValueType.OneD,
         min_value=1,
         max_value=2500,
+        # AE stores 1 and 200, and reports 1 and 2500.
+        hint_bounds=(1.0, 200.0),
     ),
     _spec("ADBE Paint Angle", "Angle", 0.0, PropertyValueType.OneD),
     _spec(
@@ -3918,7 +3922,14 @@ _PAINT_TRANSFORM_SPECS: list[PropSpec] = [
     _spec(
         "ADBE Paint Position", "Position", [0.0, 0.0], PropertyValueType.TwoD_SPATIAL
     ),
-    _spec("ADBE Paint Scale", "Scale", [100.0, 100.0], PropertyValueType.TwoD),
+    _spec(
+        "ADBE Paint Scale",
+        "Scale",
+        [100.0, 100.0],
+        PropertyValueType.TwoD,
+        # AE stores these and reports no minimum or maximum.
+        hint_bounds=(-32000.0, 32000.0),
+    ),
     _spec("ADBE Paint Rotation", "Rotation", 0.0, PropertyValueType.OneD),
 ]
 

@@ -72,7 +72,12 @@ from ...binary.utils import (
     find_by_type,
     index_by_identity,
 )
-from ...data.effect_param_tdb4 import EFFECT_PARAM_TDB4
+from ...data.effect_param_tdb4 import (
+    EFFECT_PARAM_TDB4,
+    PAINT_HIDDEN_STREAMS,
+    PAINT_POINT_STREAMS,
+    PAINT_STREAM_TDB4,
+)
 from ...data.hold_only_streams import HOLD_ONLY_STREAMS
 from ...data.match_names import VF_AXIS_PREFIX
 from ...data.units import UNITS_TEXT_MAP
@@ -167,6 +172,7 @@ _SYNTHESIZED_KINDS: dict[str, ParallelKind] = {
     "ADBE Orientation": ORIENTATION_KIND,
     "ADBE Marker": MARKER_KIND,
     "ADBE Mask Shape": SHAPE_KIND,
+    "ADBE Paint Shape": SHAPE_KIND,
     "ADBE Text Document": TEXT_KIND,
     "ADBE EP Text Document": TEXT_KIND,
     "ADBE Vector Grad Colors": GRADIENT_KIND,
@@ -1293,9 +1299,13 @@ class Property(PropertyBase):
         or not, and an unstored one holds 1.0 / 1e-4. AE evaluates the
         stored values (AE 2026: 15.0 on a 3000x200 solid, 3.556 on a 640x360
         one with 2:1 pixels; a point keyed with 1.0 plays up to 3 px off).
+        A paint stroke's point is not stamped. AE 2026 keeps 1.0 / 1e-4 on
+        one a script sets or keys.
         """
         scale = self._effect_scale
         if scale is None or not scale[1] or not self._has_motion_path:
+            return
+        if self.match_name in PAINT_POINT_STREAMS:
             return
         layer = self._containing_layer
         source = layer._source_item
@@ -1507,6 +1517,14 @@ class Property(PropertyBase):
             # Hold-only streams take AE's fields for their control.
             for field, flags in HOLD_ONLY_STREAMS[self.match_name].items():
                 setattr(self._tdb4, field, flags)
+        elif self.match_name in PAINT_STREAM_TDB4:
+            # A paint stroke's streams take AE's fields for each, and the
+            # hidden flag where AE keeps them hidden.
+            for field, flags in PAINT_STREAM_TDB4[self.match_name].items():
+                setattr(self._tdb4, field, flags)
+            if self.match_name in PAINT_HIDDEN_STREAMS:
+                assert self._tdsb is not None
+                self._tdsb.hidden = True
         elif (
             self._color
             and not self._is_in_effect()
@@ -3403,10 +3421,10 @@ class Property(PropertyBase):
 
         AE reports it in `value`, `keyValue` and `valueAtTime` whatever is
         stored, while the stored Z still counts in the motion path's
-        length, so in its timing and ease speeds (measured on AE 2026: a
+        length, so in its timing and ease speeds. Measured on AE 2026, a
         static [100, 120, 40] and keys at Z 40 / -30 on a 2-D layer read
         Z = 0 and keep the 40 in the file, a text animator's Scale keyed to
-        Z 130 without per-character 3D reads Z = 100).
+        Z 130 without per-character 3D reads Z = 100.
         """
         if isinstance(value, list) and len(value) == 3:
             z = self._flat_z()
@@ -3644,10 +3662,17 @@ class Property(PropertyBase):
             t._reserved_48 &= 0xFF000000
             t._reserved_4c = t._reserved_4d = t._pad_4e = 0
             return
-        if self._is_in_effect() and self._property_control_type in EFFECT_PARAM_TDB4:
+        paint_fields = PAINT_STREAM_TDB4.get(self.match_name)
+        if paint_fields is not None or (
+            self._is_in_effect() and self._property_control_type in EFFECT_PARAM_TDB4
+        ):
             # An effect param keeps its control type's fields when keyed. AE
             # 2026 only clears the static bit and the keyframe record, for
-            # one param of each control type.
+            # one param of each control type. A paint stroke's stream keys
+            # the same way from its own fields, set here for a stream a file
+            # stored without them.
+            for field, flags in (paint_fields or {}).items():
+                setattr(t, field, flags)
             t.static = False
             t.animated = True
             self._ensure_time_base()
@@ -4265,8 +4290,9 @@ class Property(PropertyBase):
         pins the divisor as the layer source size, not the comp size; a
         text or shape layer divides by 1, see `AVLayer._mask_scale`).
         Dividing the box leaves the points, which are normalized to that
-        box, unchanged. A mask value read from a layer is in that layer's
-        mask space, so it is brought back to pixels first: like AE 2026's
+        box, unchanged. A paint stroke's Path is divided by its layer's
+        size. A mask or paint value read from a layer is in that layer's
+        space, so it is brought back to pixels first: like AE 2026's
         `setValue`, a path copied to another layer or to a shape-layer
         path keeps its pixel coordinates.
 
@@ -4287,10 +4313,13 @@ class Property(PropertyBase):
         else:
             bbox = [0.0, 0.0, 0.0, 0.0]
         is_mask_path = self.match_name == "ADBE Mask Shape"
-        source_size = shape._comp_size if shape._is_mask else None
+        source_size = shape._comp_size
         src_w, src_h = source_size if source_size is not None else (1.0, 1.0)
+        layer = self._containing_layer
         if is_mask_path:
-            dst_w, dst_h = cast("AVLayer", self._containing_layer)._mask_scale
+            dst_w, dst_h = cast("AVLayer", layer)._mask_scale
+        elif self.match_name == "ADBE Paint Shape":
+            dst_w, dst_h = float(layer.width), float(layer.height)
         else:
             dst_w, dst_h = 1.0, 1.0
         if (src_w, src_h) != (dst_w, dst_h):
@@ -4317,6 +4346,7 @@ class Property(PropertyBase):
             feather_points=(
                 [fp._fp for fp in shape.feather_points] if is_mask_path else None
             ),
+            paint=self.match_name == "ADBE Paint Shape",
         )
         if src is not None:
             # Carry over the source header's unknown flag bits; build_shap
@@ -4901,6 +4931,8 @@ class Property(PropertyBase):
           has a source. Source-less layers (shape, text, null) store the
           anchor in raw pixels - AE does not normalize it - so applying a
           scale (which would fall back to comp size) corrupts the value.
+        - A paint stroke's Anchor Point, Position and Clone Position: the
+          size of the layer `_paint_point_layer` names.
         - All others: `None`.
         """
         # Allow explicit override via __dict__ (e.g. from tests).
@@ -4921,6 +4953,14 @@ class Property(PropertyBase):
                     # (AE 2026: an anchor at Z 80 on a 400x300 solid stores
                     # 0.2667, Z 30 on a null 0.3).
                     scale = [size[0], size[1], size[1]]
+        elif self.match_name in PAINT_POINT_STREAMS:
+            # By name, a point the file does not store has no control type.
+            try:
+                size = self._paint_point_layer()._effect_point_size
+            except ValueError:  # not on a layer yet
+                size = None
+            if size is not None:
+                scale = list(size)
         elif (
             # The PUBLIC control type, so a property the effect creates
             # dynamically and never declares in a `pard` still counts: a
@@ -4965,6 +5005,30 @@ class Property(PropertyBase):
         ):
             raise ValueError("_effect_scale must be a list of at least 2 floats")
         self.__dict__["_effect_scale"] = value
+
+    def _paint_point_layer(self) -> Layer:
+        """The layer a paint stroke's point is stored as a fraction of.
+
+        Anchor Point and Position are fractions of the painted layer, Clone
+        Position of the stroke's Clone Source, the painted layer while it
+        names none. Measured on AE 2026 with a 300x120 layer cloning a
+        400x200 one, where a stored 0.5, 0.25 reads 200, 50 and a Clone
+        Position set to 30, 40 stores 0.075, 0.2. Changing the Clone Source
+        keeps the fraction.
+        """
+        layer = self._containing_layer
+        options = self.parent_property
+        if self.match_name != "ADBE Paint Clone Position" or options is None:
+            return layer
+        for child in options.properties:
+            if child.match_name != "ADBE Paint Clone Layer":
+                continue
+            tdpi = cast("Property", child)._tdpi
+            comp = layer.containing_comp
+            index = comp._layer_id_to_index.get(tdpi.value) if tdpi else None
+            if index is not None:
+                return comp.layers[index]
+        return layer
 
     def _layer_pixel_size(self) -> tuple[float, float] | None:
         """The containing layer's pixel dimensions, or `None`.

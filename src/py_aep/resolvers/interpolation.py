@@ -1105,11 +1105,13 @@ def _file_segment(
     k0 = keyframes[index]
     k1 = keyframes[index + 1]
     prop = cast("Property", k0._property)
-    out_tangent = prop._apply_effect_scale(tangents[index][0], invert=True)
-    if not k0.spatial_auto_bezier:
+    if k0.spatial_auto_bezier:
+        out_tangent = prop._apply_effect_scale(tangents[index][0], invert=True)
+    else:
         out_tangent = list(k0._ldat_item.kf_data.out_spatial_tangents)
-    in_tangent = prop._apply_effect_scale(tangents[index + 1][1], invert=True)
-    if not k1.spatial_auto_bezier:
+    if k1.spatial_auto_bezier:
+        in_tangent = prop._apply_effect_scale(tangents[index + 1][1], invert=True)
+    else:
         in_tangent = list(k1._ldat_item.kf_data.in_spatial_tangents)
     return [
         list(cast("list[float]", k0._raw_value)),
@@ -1386,7 +1388,7 @@ def _wrapped(degrees: float) -> float:
 def euler_to_quaternion(angles: list[float]) -> tuple[float, float, float, float]:
     """Orientation angles in degrees as a quaternion `(x, y, z, w)`.
 
-    As After Effects takes it (AE 2026): each angle wrapped into [0, 360),
+    As After Effects takes it (AE 2026), each angle wrapped into [0, 360),
     the turns about X, Y then Z that `build_local_matrix` applies an
     Orientation with, and that matrix read as a quaternion in AE's
     transposed layout.
@@ -1418,8 +1420,8 @@ def euler_to_quaternion(angles: list[float]) -> tuple[float, float, float, float
 def quaternion_to_euler(q: tuple[float, float, float, float]) -> list[float]:
     """The Orientation angles of `q`, in degrees wrapped into [0, 360).
 
-    As After Effects reads them (AE 2026): the angles of the quaternion's
-    rotation matrix (`ordered_xyz_turns`). An angle within 1e-12 of 0 is 0, and a
+    As After Effects reads them (AE 2026), the angles of the quaternion's
+    rotation matrix, see `ordered_xyz_turns`. An angle within 1e-12 of 0 is 0, and a
     rotation that runs backwards past zero reads as its positive equivalent,
     a Z orientation eased from 10 to 350 reads 357.5, not -2.5.
     """
@@ -1477,10 +1479,7 @@ def slerp_orientation(
     """
     q0 = euler_to_quaternion(start)
     q1 = euler_to_quaternion(end)
-    same = True
-    for a, b in zip(q0, q1):
-        same = same and _same_component(a, b)
-    if same:
+    if all(_same_component(a, b) for a, b in zip(q0, q1)):
         return quaternion_to_euler(q0)
     dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]
     s0 = 1.0 - progress

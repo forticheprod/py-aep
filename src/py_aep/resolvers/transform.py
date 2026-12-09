@@ -229,8 +229,7 @@ def _rotate_z(deg: float) -> Mat4:
 
 def _axis_rotation(axis: list[float], angle: float) -> Mat4:
     """Rotation by `angle` radians about `axis`, the axis normalized first."""
-    length = math.sqrt((axis[0] * axis[0] + axis[1] * axis[1]) + axis[2] * axis[2])
-    inv = 1.0 / length
+    inv = 1.0 / _length(axis)
     x = inv * axis[0]
     y = inv * axis[1]
     z = inv * axis[2]
@@ -807,7 +806,7 @@ def decompose_transform(
 
 def _unit_row(v: list[float]) -> list[float]:
     """`v` over its length, as is when that is 0."""
-    length = math.sqrt((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2])
+    length = _length(v)
     if not 0.0 < length:
         return v
     inv = 1.0 / length
@@ -817,8 +816,8 @@ def _unit_row(v: list[float]) -> list[float]:
 def ordered_xyz_turns(rows: list[list[float]]) -> tuple[float, float, float]:
     """The X, Y and Z turns, in radians, of the rotation whose matrix has
     `rows` in After Effects' transposed layout, read as AE reads them (AE
-    2026): the rows made orthonormal one after the other and a mirror undone
-    before the angles are read. Near a Y of +/-90 degrees, where X and Z
+    2026). The rows are made orthonormal one after the other and a mirror
+    undone before the angles are read. Near a Y of +/-90 degrees, where X and Z
     turn about the same axis, X is 0 and the whole turn is on Z.
     """
     m4, m5, m6 = rows[1]
@@ -841,7 +840,7 @@ def ordered_xyz_turns(rows: list[list[float]]) -> tuple[float, float, float]:
         r2 = [-v for v in r2]
     turn_y = math.asin(max(-1.0, min(1.0, r2[0])))
     cos_y = math.cos(-turn_y)
-    if cos_y >= 1e-05 or cos_y <= -1e-05:
+    if cos_y >= _GIMBAL_LOCK:
         inv = 1.0 / cos_y
         return (
             math.atan2(-r2[1] * inv, inv * r2[2]),
@@ -1034,8 +1033,8 @@ def _look_at_rotation(eye: list[float], target: list[float]) -> Mat4:
     """Rotation orienting a camera at `eye` toward `target` (AE two-node
     rig): the camera z axis points at the target, roll referenced to +Y.
 
-    Built as After Effects builds it, for its rounding (AE 2026): the x axis
-    is `up x forward`, the y axis `forward x x` taken before x is
+    Built as After Effects builds it, for its rounding (AE 2026). The x
+    axis is `up x forward`, the y axis `forward x x` taken before x is
     normalized, each normalized after.
 
     Both degenerate inputs resolve the way AE does, rather than raising

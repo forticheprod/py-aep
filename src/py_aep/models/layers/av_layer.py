@@ -408,13 +408,7 @@ class AVLayer(Layer):
             return False
         if hasattr(source, "main_source") and source.main_source.is_still:  # ty: ignore[missing-attribute]
             return False
-        if self.time_remap_enabled:
-            return False
-        if source.duration <= 0:
-            return False
-        if self.stretch < 0:
-            return False
-        return True
+        return not self.time_remap_enabled and source.duration > 0
 
     @property
     def in_point(self) -> float:
@@ -427,7 +421,7 @@ class AVLayer(Layer):
         -150 % layer starting at 1.3 s), as After Effects reports it.
         """
         raw = super().in_point
-        if not self._should_clamp_times():
+        if self.stretch < 0 or not self._should_clamp_times():
             return raw
         return max(raw, self.start_time)
 
@@ -443,11 +437,14 @@ class AVLayer(Layer):
         non-still footage layers without time remapping. Read / Write.
 
         On a time-reversed layer the out point is the earlier end (see
-        [in_point][]).
+        [in_point][]), at most where the source starts (After Effects
+        2026).
         """
         raw = super().out_point
-        if not self._should_clamp_times():
+        if not self._should_clamp_times() or self._protected_regions() is not None:
             return raw
+        if self.stretch < 0:
+            return min(raw, self._time_origin)
         assert self.source is not None  # _should_clamp_times guards
         source_duration = self.source.duration
         max_out = float(self.start_time + source_duration * self._stretch_factor)
