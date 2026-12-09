@@ -40,6 +40,7 @@ _INDEXED_GROUP_MATCH_NAMES: frozenset[str] = frozenset(
         "ADBE MTrackers",
         "ADBE Layer Sets",
         "ADBE Paint Group",
+        "ADBE Paint Nibbler Group",
         "ADBE Samurai Strokes Group",
     }
 )
@@ -396,8 +397,8 @@ class PropertyBase:
         """`True` if the `enabled` attribute value can be set.
 
         This is `True` for all layers, effect property groups, shape
-        vector groups, text path options, and the Layer Styles group
-        and its individual styles. Read-only.
+        vector groups, text path options, paint strokes, and the Layer
+        Styles group and its individual styles. Read-only.
         """
         if self.property_depth == 0:
             return True
@@ -406,8 +407,9 @@ class PropertyBase:
         mn = self.match_name
         if mn == "ADBE Text Path Options":
             return True
-        # A text animator and each text selector can be toggled.
-        if mn in _TEXT_ANIMATOR_TOGGLEABLE:
+        # A text animator, each text selector and a paint stroke can be
+        # toggled.
+        if mn in _TEXT_ANIMATOR_TOGGLEABLE or mn == "ADBE Paint Atom":
             return True
         # The Layer Styles group and each individual style (match names
         # like "dropShadow/enabled") report canSetEnabled only when

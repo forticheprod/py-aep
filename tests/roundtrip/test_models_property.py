@@ -23,6 +23,7 @@ from py_aep import parse as parse_aep
 from py_aep.binary.bin_utils import to_f4
 from py_aep.binary.chunk import Chunk, ListChunk, write_chunk
 from py_aep.binary.ldat_chunks import KfPosition
+from py_aep.binary.misc_chunks import ScalarPardChunk
 from py_aep.binary.mutations import (
     clone_chunk_tree,
     collect_layer_ref_tdpi_ids,
@@ -2045,6 +2046,64 @@ class TestBakedBuiltinEffects:
             remap_layer_ref_tdpi(template, {owner: layer.id})
             assert _chunk_bytes(sspc) == _chunk_bytes(template), effect.match_name
 
+    def test_names_stored_in_another_language(self, tmp_path: Path) -> None:
+        """After Effects names a built-in effect and its params after the
+        installed plugin, whatever language saved the project. Measured on
+        AE 2026 in English with a project saved by a French AE."""
+        app = py_aep_new()
+        comp = app.project.root_folder.add_comp("c", 1920, 1080, 1.0, 10.0, 24.0)
+        layer = comp.add_solid([0.5, 0.5, 0.5], "fx", 1920, 1080)
+        exposure = layer.effects.add_property("ADBE Exposure2")
+        slider = layer.effects.add_property("ADBE Slider Control")
+        exposure["ADBE Exposure2-0003"].value = 1.0
+        slider["ADBE Slider Control-0001"].value = 5.0
+        # The names a French AE stores.
+        exposure._fnam_utf8.value = "Exposition"
+        exposure["ADBE Exposure2-0003"]._name_utf8.value = "Exposition"
+        exposure[
+            "ADBE Effect Built In Params"
+        ]._name_utf8.value = "Options de composition"
+        slider._fnam_utf8.value = "Paramètre glissière"
+        slider["ADBE Slider Control-0001"]._name_utf8.value = "Curseur"
+        out = tmp_path / "out.aep"
+        app.project.save(out)
+
+        effects = parse_aep(out).project.compositions[0].layers[0].effects
+        exposure, slider = effects.properties
+        assert exposure._fnam_utf8.value == "Exposition"
+        assert exposure.name == "Exposure"
+        assert exposure.properties[2].name == "Exposure"
+        assert exposure.properties[-1].name == "Compositing Options"
+        assert slider.name == "Slider Control"
+        assert slider.properties[0].name == "Slider"
+
+    def test_param_without_a_definition_name_reads_the_stored_one(
+        self, tmp_path: Path
+    ) -> None:
+        """A built-in param whose definition has no name reports the stored
+        one, as Warp Stabilizer's analysis status (AE 2026, studio files),
+        and a name the definition has wins over the stored one."""
+        app = py_aep_new()
+        comp = app.project.root_folder.add_comp("c", 1920, 1080, 1.0, 10.0, 24.0)
+        layer = comp.add_solid([0.5, 0.5, 0.5], "fx", 1920, 1080)
+        stabilizer = layer.effects.add_property("ADBE SubspaceStabilizer")
+        transform = layer.effects.add_property("ADBE Geometry2")
+        status = stabilizer["ADBE SubspaceStabilizer-0001"]
+        assert status.name == ""
+        status._ensure_materialized()
+        status._name_utf8.value = "90 frames @ 00000"
+        # The name the Scale param stores while its ratio is linked.
+        transform["ADBE Geometry2-0003"]._ensure_materialized()
+        transform["ADBE Geometry2-0003"]._name_utf8.value = "Scale"
+        out = tmp_path / "out.aep"
+        app.project.save(out)
+
+        effects = parse_aep(out).project.compositions[0].layers[0].effects
+        stabilizer, transform = effects.properties
+        assert stabilizer["ADBE SubspaceStabilizer-0001"].name == "90 frames @ 00000"
+        assert stabilizer["ADBE SubspaceStabilizer-0011"].name == ""
+        assert transform["ADBE Geometry2-0003"].name == "Scale Height"
+
     def test_layer_param_defaults_to_own_layer(self, tmp_path: Path) -> None:
         """After Effects 2026 points a fresh Set Matte's Take Matte From
         Layer at the layer the effect is on."""
@@ -2061,6 +2120,37 @@ class TestBakedBuiltinEffects:
         effect = written.effects.properties[0]
         # A layer parameter holds ExtendScript's 1-based layer index.
         assert effect["Take Matte From Layer"].value == written.index + 1
+
+    def test_fixed_slider_keeps_display_flags(self, tmp_path: Path) -> None:
+        """A fresh Drop Shadow keeps the display flags After Effects 2026
+        writes. Opacity, 0 to 255, shows in percent, which expressions read
+        as 0 to 100, and Distance and Softness show one decimal."""
+        app = py_aep_new()
+        comp = app.project.root_folder.add_comp("c", 1920, 1080, 1.0, 10.0, 24.0)
+        layer = comp.add_solid([0.5, 0.5, 0.5], "fx", 1920, 1080)
+        layer.effects.add_property("ADBE Drop Shadow")
+        out = tmp_path / "out.aep"
+        app.project.save(out)
+
+        effect = parse_aep(out).project.compositions[0].layers[0].effects
+        shadow = effect.properties[0]
+        assert shadow["ADBE Drop Shadow-0002"]._displays_percent
+        assert not shadow["ADBE Drop Shadow-0004"]._displays_percent
+        part = find_by_list_type(
+            shadow._backing_list_chunk(effect._tdgp).chunks, "parT"
+        )
+        precisions = {}
+        current = None
+        for chunk in part.chunks:
+            if chunk.chunk_type == "tdmn":
+                current = chunk.value
+            elif isinstance(chunk, ScalarPardChunk):
+                precisions[current] = chunk._precision
+        assert precisions == {
+            "ADBE Drop Shadow-0002": 0,
+            "ADBE Drop Shadow-0004": 1,
+            "ADBE Drop Shadow-0005": 1,
+        }
 
     def test_display_name_resolves_like_after_effects(self) -> None:
         """A display name two effects share adds the one After Effects 2026

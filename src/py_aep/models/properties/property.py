@@ -72,7 +72,12 @@ from ...binary.utils import (
     find_by_type,
     index_by_identity,
 )
-from ...data.effect_param_tdb4 import EFFECT_PARAM_TDB4
+from ...data.effect_param_tdb4 import (
+    EFFECT_PARAM_TDB4,
+    PAINT_HIDDEN_STREAMS,
+    PAINT_POINT_STREAMS,
+    PAINT_STREAM_TDB4,
+)
 from ...data.hold_only_streams import HOLD_ONLY_STREAMS
 from ...data.match_names import VF_AXIS_PREFIX
 from ...data.units import UNITS_TEXT_MAP
@@ -99,7 +104,6 @@ from .overrides import (
     _ALWAYS_MODIFIED,
     _CANVARY_OVERRIDES,
     _ISSPATIAL_OVERRIDES,
-    _NAME_OVERRIDES,
     _PLACEHOLDER_UNBOUNDED,
     _TEXT_PATH_OPTIONS,
     _UNBOUNDED_MATCH_NAMES,
@@ -131,6 +135,7 @@ if TYPE_CHECKING:
     from ..items.folder import FolderItem
     from ..items.footage import FootageItem
     from ..layers.av_layer import AVLayer
+    from ..layers.layer import Layer
     from ..project import Project
     from .mask_property_group import MaskPropertyGroup
     from .property_group import PropertyGroup
@@ -167,6 +172,7 @@ _SYNTHESIZED_KINDS: dict[str, ParallelKind] = {
     "ADBE Orientation": ORIENTATION_KIND,
     "ADBE Marker": MARKER_KIND,
     "ADBE Mask Shape": SHAPE_KIND,
+    "ADBE Paint Shape": SHAPE_KIND,
     "ADBE Text Document": TEXT_KIND,
     "ADBE EP Text Document": TEXT_KIND,
     "ADBE Vector Grad Colors": GRADIENT_KIND,
@@ -183,6 +189,19 @@ _PERCENT_MATCH_NAMES: set[str] = {
     "ADBE Opacity",
     "ADBE Scale",
     "ADBE Mask Opacity",
+}
+
+# The Z a 3-D value reports while its layer ignores Z, a 2-D layer for the
+# transform, a layer without per-character 3D for a text animator (AE 2026).
+_LAYER_FLAT_Z: dict[str, float] = {
+    "ADBE Position": 0.0,
+    "ADBE Anchor Point": 0.0,
+    "ADBE Scale": 100.0,
+}
+_TEXT_FLAT_Z: dict[str, float] = {
+    "ADBE Text Position 3D": 0.0,
+    "ADBE Text Anchor Point 3D": 0.0,
+    "ADBE Text Scale 3D": 100.0,
 }
 
 _SEPARATION_LEADER = "ADBE Position"
@@ -438,7 +457,7 @@ class _PropertyValueList(list):
         new = list(cast("list[Any]", prop._stored_static_value()))
         new[index] = item
         prop.value = new
-        super().__setitem__(slice(None), prop.value)  # ty: ignore[no-matching-overload]
+        super().__setitem__(slice(None), prop._own_value())  # ty: ignore[no-matching-overload]
 
     def __reduce_ex__(self, protocol: Any) -> Any:
         # copy / deepcopy / pickle would rebuild the subclass by extending
@@ -538,6 +557,10 @@ class Property(PropertyBase):
     """Expressions can never be set on this parameter (from the pard
     definition header flag; set by _apply_param_def_metadata)."""
 
+    _displays_percent = False
+    """A fixed slider shown as a percentage of its valid range, which
+    expressions see as 0 to 100 (set by _apply_param_def_metadata)."""
+
     _default_value_source: Callable[[], Any] | None = None
     """A default that follows other state (a camera's Position follows its
     Zoom) reads from this callable instead of `_default_value`."""
@@ -617,9 +640,6 @@ class Property(PropertyBase):
     @property
     def name(self) -> str:
         """Display name of the property. Read / Write."""
-        override = _NAME_OVERRIDES.get(self.match_name)
-        if override is not None:
-            return override
         # Active variable-font axes display as e.g. "Font Axis Weight".
         # AE stores the name (from the font's axis name table) in a vfdn
         # sibling chunk; fall back to mapping the registered OpenType
@@ -1279,9 +1299,13 @@ class Property(PropertyBase):
         or not, and an unstored one holds 1.0 / 1e-4. AE evaluates the
         stored values (AE 2026: 15.0 on a 3000x200 solid, 3.556 on a 640x360
         one with 2:1 pixels; a point keyed with 1.0 plays up to 3 px off).
+        A paint stroke's point is not stamped. AE 2026 keeps 1.0 / 1e-4 on
+        one a script sets or keys.
         """
         scale = self._effect_scale
         if scale is None or not scale[1] or not self._has_motion_path:
+            return
+        if self.match_name in PAINT_POINT_STREAMS:
             return
         layer = self._containing_layer
         source = layer._source_item
@@ -1493,6 +1517,14 @@ class Property(PropertyBase):
             # Hold-only streams take AE's fields for their control.
             for field, flags in HOLD_ONLY_STREAMS[self.match_name].items():
                 setattr(self._tdb4, field, flags)
+        elif self.match_name in PAINT_STREAM_TDB4:
+            # A paint stroke's streams take AE's fields for each, and the
+            # hidden flag where AE keeps them hidden.
+            for field, flags in PAINT_STREAM_TDB4[self.match_name].items():
+                setattr(self._tdb4, field, flags)
+            if self.match_name in PAINT_HIDDEN_STREAMS:
+                assert self._tdsb is not None
+                self._tdsb.hidden = True
         elif (
             self._color
             and not self._is_in_effect()
@@ -1756,7 +1788,9 @@ class Property(PropertyBase):
             return None
         composed: list[float] = []
         for follower in followers:
-            component = follower.value if time is None else follower.value_at_time(time)
+            component = (
+                follower._own_value() if time is None else follower.value_at_time(time)
+            )
             if not isinstance(component, (int, float)):
                 return None
             composed.append(float(component))
@@ -1859,7 +1893,7 @@ class Property(PropertyBase):
         if self.match_name not in _TEXT_PATH_OPTIONS:
             return False
         path = cast("PropertyGroup", self.parent_property)["ADBE Text Path"]
-        return not cast("Property", path).value
+        return not cast("Property", path)._own_value()
 
     def _reject_pathless_text_write(self) -> None:
         """Refuse a value or a key on a text path option while the layer has
@@ -1905,6 +1939,9 @@ class Property(PropertyBase):
         value. If there are keyframes, returns the keyframed value at the
         current time. Otherwise, returns the static value. Read / Write.
 
+        The current time is the [time][CompItem.time] of the containing
+        composition.
+
         The type depends on `property_value_type`:
         `list[float]`, `float`, `int`, [Curves][], [Gradient][],
         [MarkerValue][], [Shape][], [TextDocument][], or `None`.
@@ -1928,7 +1965,8 @@ class Property(PropertyBase):
         position.value[1] += 10
         ```
         """
-        value = self._mask_inert_z(self._stored_static_value())
+        time = self._comp_time()
+        value = self._pre_expression_value(time)
         if isinstance(value, list):
             bound = _PropertyValueList(value)
             bound._prop = weakref.ref(self)
@@ -1948,6 +1986,20 @@ class Property(PropertyBase):
                 f"instead (get_separation_follower)"
             )
         self._set_own_value(value)
+
+    def _own_value(self) -> _ValueType:
+        """The stored value, a keyed property's at time 0, which py_aep's own
+        code reads."""
+        return cast("_ValueType", self._mask_inert_z(self._stored_static_value()))
+
+    def _comp_time(self) -> float:
+        """The [time][CompItem.time] of the containing composition."""
+        comp = self._owning_comp()
+        return comp.time if comp is not None else 0.0
+
+    def _pre_expression_value(self, time: float) -> _ValueType:
+        """The value at comp `time` before the expression."""
+        return cast("_ValueType", self._mask_inert_z(self._stored_value_at(time)))
 
     def _stored_static_value(self) -> _ValueType:
         """[value][Property.value] before a 2-D layer's Z is reported as 0."""
@@ -1987,6 +2039,13 @@ class Property(PropertyBase):
             # value is still written.
             w, h = cast("AVLayer", self._containing_layer)._mask_scale
             return Shape([[0.0, 0.0], [0.0, h], [w, h], [w, 0.0]])
+        if self.match_name == "ADBE Paint Shape":
+            # A stroke added by script stores no path. AE reports an open
+            # one from a quarter to three quarters of the layer (AE 2026,
+            # four layer sizes).
+            layer = self._containing_layer
+            w, h = float(layer.width), float(layer.height)
+            return Shape([[w / 4, h / 4], [w * 3 / 4, h * 3 / 4]], closed=False)
         return None
 
     def _set_separated_value(
@@ -2015,7 +2074,7 @@ class Property(PropertyBase):
                 f"of {len(followers)} numbers"
             )
         for follower, component in zip(followers, value):
-            if follower.value != component:
+            if follower._own_value() != component:
                 follower.value = component
 
     def _unstored_mask_path(self) -> bool:
@@ -2049,7 +2108,9 @@ class Property(PropertyBase):
         kind = self._parallel_kind()
         if kind is not None:
             value = kind.coerce(value)
-        if self._unstored_mask_path() and _same_path(cast("Shape", value), self.value):
+        if self._unstored_mask_path() and _same_path(
+            cast("Shape", value), self._own_value()
+        ):
             # AE 2026 writes no path for a fresh mask set to the rectangle it
             # already reports (`maskPath.setValue(maskPath.value)` saves the
             # bare mask atom), so the default stays implicit here too.
@@ -2270,7 +2331,7 @@ class Property(PropertyBase):
         params = self.property_parameters
         if not params:
             return None
-        value = self.value
+        value = self._own_value()
         if not isinstance(value, (int, float)):
             return None
         # Dropdown values are 1-based indices into the menu strings.
@@ -2510,7 +2571,7 @@ class Property(PropertyBase):
         only on a 3D layer, matching AE (`transform_separated.aep` leaves it
         synthetic on a 2D one).
         """
-        components = cast("list[float]", self.value)
+        components = cast("list[float]", self._own_value())
         default = cast("list[float]", self.default_value)
         self._set_separated_flags(True)
         three_d = self._containing_layer.is_3d
@@ -2528,7 +2589,9 @@ class Property(PropertyBase):
         AE writes the composed value onto the leader and reverts the
         followers to their dead, unserialized state.
         """
-        composed = [float(cast("float", follower.value)) for follower in followers]
+        composed = [
+            float(cast("float", follower._own_value())) for follower in followers
+        ]
         self._set_separated_flags(False)
         self.value = composed
         for follower in followers:
@@ -3032,9 +3095,12 @@ class Property(PropertyBase):
             time: The time in seconds; a floating-point value. The beginning
                 of the composition is 0.
         """
+        # AE measures in the layer's ticks, a tie going to the earlier key
+        # (AE 2026, a -150 % layer and layers with protected regions).
+        units = self._keyframe_units_at(time)
         return min(
             range(len(self.keyframes)),
-            key=lambda i: abs(self.keyframes[i].time - time),
+            key=lambda i: abs(self.keyframes[i].time_units - units),
         )
 
     def nearest_key(self, time: float) -> Keyframe:
@@ -3076,7 +3142,7 @@ class Property(PropertyBase):
                     return True
         # Source Text has no meaningful default - always modified when it
         # has a value (text is always user-authored).
-        if self.match_name == "ADBE Text Document" and self.value is not None:
+        if self.match_name == "ADBE Text Document" and self._own_value() is not None:
             return True
         # NO_VALUE (button/separator/group header) properties inside effects
         # are always reported as modified in ExtendScript, and so are stored
@@ -3110,14 +3176,14 @@ class Property(PropertyBase):
         if self.match_name in _ALWAYS_MODIFIED:
             return True
         if self.default_value is not None:
-            return not _values_equal(self.value, self.default_value)
+            return not _values_equal(self._own_value(), self.default_value)
         # Effect properties with no known default are considered modified
         # when they have a value - ExtendScript treats the absence of a
         # default as "always modified". LAYER_INDEX is excluded because
         # its binary default (0 = "None" layer) is not stored in pard;
         # layer references should report False when unset.
         if (
-            self.value is not None
+            self._own_value() is not None
             and self._is_in_effect()
             and self.property_value_type != PropertyValueType.LAYER_INDEX
         ):
@@ -3308,7 +3374,7 @@ class Property(PropertyBase):
             # NaN is not a number." Infinity IS accepted (it evaluates to the
             # last keyframe's value), so only NaN is rejected here.
             raise ValueError("time must be a number, got NaN")
-        return cast("_ValueType", self._mask_inert_z(self._stored_value_at(time)))
+        return self._pre_expression_value(time)
 
     def _stored_value_at(self, time: float) -> _ValueType:
         """[value_at_time][] before a 2-D layer's Z is reported as 0: what
@@ -3321,11 +3387,15 @@ class Property(PropertyBase):
             return self._stored_static_value()
         if self._arbs is not None:
             return self._keyed_curves_at(time)
+        return self._keyed_value_at(self._evaluated_layer_time(time))
 
+    def _keyed_value_at(self, layer_time: float) -> _ValueType:
+        """`_stored_value_at` of a keyed property at `layer_time`, in the
+        layer's own seconds."""
         kind = self._parallel_kind()
         has_motion_path = self._has_motion_path
         result = interpolate_keyframes(
-            self._evaluated_layer_time(time),
+            layer_time,
             self.keyframes,
             has_motion_path,
             self._inert_dimensions(),
@@ -3335,22 +3405,31 @@ class Property(PropertyBase):
         )
         return cast("_ValueType", self._clamp_to_range(result))
 
-    def _mask_inert_z(self, value: Any) -> Any:
-        """Report a 2-D layer's Position / Anchor Point Z as 0.
+    def _flat_z(self) -> float | None:
+        """The Z this 3-D value reports while its layer ignores Z, else
+        `None`."""
+        name = self.match_name
+        layer = self._containing_layer
+        if name in _LAYER_FLAT_Z:
+            return None if layer.is_3d else _LAYER_FLAT_Z[name]
+        if name in _TEXT_FLAT_Z:
+            return None if layer.three_d_per_char else _TEXT_FLAT_Z[name]
+        return None
 
-        A 2-D layer ignores Z, and AE reports it as 0 in `value`,
-        `keyValue` and `valueAtTime` whatever is stored, while the stored Z
-        still counts in the motion path's length, so in its timing and ease
-        speeds (measured on AE 2026: a static [100, 120, 40] and keys at Z
-        40 / -30 on a 2-D layer read Z = 0 and keep the 40 in the file).
+    def _mask_inert_z(self, value: Any) -> Any:
+        """Report the Z a layer ignores as `_flat_z`.
+
+        AE reports it in `value`, `keyValue` and `valueAtTime` whatever is
+        stored, while the stored Z still counts in the motion path's
+        length, so in its timing and ease speeds. Measured on AE 2026, a
+        static [100, 120, 40] and keys at Z 40 / -30 on a 2-D layer read
+        Z = 0 and keep the 40 in the file, a text animator's Scale keyed to
+        Z 130 without per-character 3D reads Z = 100.
         """
-        if (
-            isinstance(value, list)
-            and len(value) == 3
-            and self.match_name in ("ADBE Position", "ADBE Anchor Point")
-            and not self._containing_layer.is_3d
-        ):
-            return [value[0], value[1], 0.0]
+        if isinstance(value, list) and len(value) == 3:
+            z = self._flat_z()
+            if z is not None:
+                return [value[0], value[1], z]
         return value
 
     def _evaluated_layer_time(self, time: float) -> float:
@@ -3435,7 +3514,19 @@ class Property(PropertyBase):
         are per layer second and a negatively stretched layer's keyframes
         only ascend here.
         """
+        layer = self._regions_layer()
+        if layer is not None and math.isfinite(time):
+            return float(layer._exact_layer_time(Fraction(time)))
         return (time - self._start_time_offset) / self._time_stretch
+
+    def _regions_layer(self) -> Layer | None:
+        """The containing layer when protected regions map its time, see
+        `Layer._protected_regions`, else None."""
+        try:
+            layer = self._containing_layer
+        except ValueError:
+            return None
+        return layer if layer._protected_regions() is not None else None
 
     def _inert_dimensions(self) -> frozenset[int]:
         """Value indices the owning layer ignores.
@@ -3571,10 +3662,17 @@ class Property(PropertyBase):
             t._reserved_48 &= 0xFF000000
             t._reserved_4c = t._reserved_4d = t._pad_4e = 0
             return
-        if self._is_in_effect() and self._property_control_type in EFFECT_PARAM_TDB4:
+        paint_fields = PAINT_STREAM_TDB4.get(self.match_name)
+        if paint_fields is not None or (
+            self._is_in_effect() and self._property_control_type in EFFECT_PARAM_TDB4
+        ):
             # An effect param keeps its control type's fields when keyed. AE
             # 2026 only clears the static bit and the keyframe record, for
-            # one param of each control type.
+            # one param of each control type. A paint stroke's stream keys
+            # the same way from its own fields, set here for a stream a file
+            # stored without them.
+            for field, flags in (paint_fields or {}).items():
+                setattr(t, field, flags)
             t.static = False
             t.animated = True
             self._ensure_time_base()
@@ -4192,8 +4290,9 @@ class Property(PropertyBase):
         pins the divisor as the layer source size, not the comp size; a
         text or shape layer divides by 1, see `AVLayer._mask_scale`).
         Dividing the box leaves the points, which are normalized to that
-        box, unchanged. A mask value read from a layer is in that layer's
-        mask space, so it is brought back to pixels first: like AE 2026's
+        box, unchanged. A paint stroke's Path is divided by its layer's
+        size. A mask or paint value read from a layer is in that layer's
+        space, so it is brought back to pixels first: like AE 2026's
         `setValue`, a path copied to another layer or to a shape-layer
         path keeps its pixel coordinates.
 
@@ -4214,10 +4313,13 @@ class Property(PropertyBase):
         else:
             bbox = [0.0, 0.0, 0.0, 0.0]
         is_mask_path = self.match_name == "ADBE Mask Shape"
-        source_size = shape._comp_size if shape._is_mask else None
+        source_size = shape._comp_size
         src_w, src_h = source_size if source_size is not None else (1.0, 1.0)
+        layer = self._containing_layer
         if is_mask_path:
-            dst_w, dst_h = cast("AVLayer", self._containing_layer)._mask_scale
+            dst_w, dst_h = cast("AVLayer", layer)._mask_scale
+        elif self.match_name == "ADBE Paint Shape":
+            dst_w, dst_h = float(layer.width), float(layer.height)
         else:
             dst_w, dst_h = 1.0, 1.0
         if (src_w, src_h) != (dst_w, dst_h):
@@ -4244,6 +4346,7 @@ class Property(PropertyBase):
             feather_points=(
                 [fp._fp for fp in shape.feather_points] if is_mask_path else None
             ),
+            paint=self.match_name == "ADBE Paint Shape",
         )
         if src is not None:
             # Carry over the source header's unknown flag bits; build_shap
@@ -4828,6 +4931,8 @@ class Property(PropertyBase):
           has a source. Source-less layers (shape, text, null) store the
           anchor in raw pixels - AE does not normalize it - so applying a
           scale (which would fall back to comp size) corrupts the value.
+        - A paint stroke's Anchor Point, Position and Clone Position: the
+          size of the layer `_paint_point_layer` names.
         - All others: `None`.
         """
         # Allow explicit override via __dict__ (e.g. from tests).
@@ -4848,15 +4953,26 @@ class Property(PropertyBase):
                     # (AE 2026: an anchor at Z 80 on a 400x300 solid stores
                     # 0.2667, Z 30 on a null 0.3).
                     scale = [size[0], size[1], size[1]]
+        elif self.match_name in PAINT_POINT_STREAMS:
+            # By name, a point the file does not store has no control type.
+            try:
+                size = self._paint_point_layer()._effect_point_size
+            except ValueError:  # not on a layer yet
+                size = None
+            if size is not None:
+                scale = list(size)
         elif (
             # The PUBLIC control type, so a property the effect creates
             # dynamically and never declares in a `pard` still counts: a
             # puppet pin's position has no param def, and reading the
             # private field left it unscaled. AE 2026 reports a pin at
             # [50, 25] on a 200x100 layer, where the file holds
-            # [0.25, 0.25], exactly like a declared effect point.
+            # [0.25, 0.25], exactly like a declared effect point. A pair that
+            # is not spatial, a paint stroke's Duration, is stored as AE
+            # reports it (AE 2026).
             self.property_control_type
             in (PropertyControlType.TWO_D, PropertyControlType.THREE_D)
+            and self.is_spatial
             and self._is_in_effect()
         ):
             # An effect point is stored normalized against the LAYER, not
@@ -4889,6 +5005,30 @@ class Property(PropertyBase):
         ):
             raise ValueError("_effect_scale must be a list of at least 2 floats")
         self.__dict__["_effect_scale"] = value
+
+    def _paint_point_layer(self) -> Layer:
+        """The layer a paint stroke's point is stored as a fraction of.
+
+        Anchor Point and Position are fractions of the painted layer, Clone
+        Position of the stroke's Clone Source, the painted layer while it
+        names none. Measured on AE 2026 with a 300x120 layer cloning a
+        400x200 one, where a stored 0.5, 0.25 reads 200, 50 and a Clone
+        Position set to 30, 40 stores 0.075, 0.2. Changing the Clone Source
+        keeps the fraction.
+        """
+        layer = self._containing_layer
+        options = self.parent_property
+        if self.match_name != "ADBE Paint Clone Position" or options is None:
+            return layer
+        for child in options.properties:
+            if child.match_name != "ADBE Paint Clone Layer":
+                continue
+            tdpi = cast("Property", child)._tdpi
+            comp = layer.containing_comp
+            index = comp._layer_id_to_index.get(tdpi.value) if tdpi else None
+            if index is not None:
+                return comp.layers[index]
+        return layer
 
     def _layer_pixel_size(self) -> tuple[float, float] | None:
         """The containing layer's pixel dimensions, or `None`.
@@ -5008,7 +5148,7 @@ class _EssentialOverrideProperty(Property):
     def is_modified(self) -> bool:
         src = self._override_source()
         if src is not None:
-            return not _values_equal(self.value, src.value)
+            return not _values_equal(self._own_value(), src._own_value())
         return super().is_modified
 
     @property

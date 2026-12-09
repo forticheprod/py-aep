@@ -27,6 +27,12 @@ if TYPE_CHECKING:
     from .property import Property
 
 
+def _sixteenth(coordinate: float) -> float:
+    """A coordinate on the 1/16 pixel grid, a half rounding away from zero."""
+    rounded = math.floor(abs(coordinate) * 16.0 + 0.5) / 16.0
+    return -rounded if coordinate < 0.0 and rounded else rounded
+
+
 def _fixed_point(coordinate: float) -> float:
     """A float32 path coordinate as ExtendScript reports it.
 
@@ -241,6 +247,7 @@ class Shape:
         self._shph: ShphChunk | None = ShphChunk()
         self._shph.open = not closed
         self._is_mask = False
+        self._paint = False
         self._layer: Layer | None = None
         self._omtn: OmtnChunk | None = None
         self._mask_path: Property | None = None
@@ -300,7 +307,7 @@ class Shape:
         )
         # The points are stored on the grid, as AE stores a path it is given.
         vertices, in_tangents, out_tangents = _snap_geometry(*given)
-        mask_size = self._comp_size if self._is_mask else None
+        mask_size = self._comp_size if self._is_mask or self._paint else None
         sx, sy = mask_size if mask_size is not None else (1.0, 1.0)
         verts = [[x / sx, y / sy] for x, y in vertices]
         ins = [
@@ -345,17 +352,20 @@ class Shape:
         _layer: Layer | None = None,
         _omtn: OmtnChunk | None = None,
         _mask_path: Property | None = None,
+        _paint: bool = False,
         feather_points: list[FeatherPoint] | None = None,
     ) -> Shape:
         """Wrap parsed shape chunks as a `Shape` view.
 
         `_mask_path` is the owning Mask Path: its mask's RotoBezier switch
-        decides which tangents the shape reports.
+        decides which tangents the shape reports. `_paint` marks a paint
+        stroke's Path, stored like a mask path against `_layer`.
         """
         obj = cls.__new__(cls)
         obj._shph = _shph
         obj._points = _points
         obj._is_mask = _is_mask
+        obj._paint = _paint
         obj._layer = _layer
         obj._omtn = _omtn
         obj._mask_path = _mask_path
@@ -414,7 +424,7 @@ class Shape:
         it in float32, `left + point * (right - left)` with each product and
         sum rounded.
         """
-        mask_size = self._comp_size if self._is_mask else None
+        mask_size = self._comp_size if self._is_mask or self._paint else None
         width, height = mask_size if mask_size is not None else (1.0, 1.0)
         return to_absolute(box, points, (0.0, 0.0, width, height))
 
@@ -425,7 +435,14 @@ class Shape:
 
         AE reports each coordinate of `_absolute` as 16.16 fixed point.
         Matches every path AE exported for the samples, digit for digit.
+        A paint stroke's Path is on a 1/16 pixel grid instead (AE 2026, 240
+        points on layers 200, 1920 and 37 pixels wide), a half rounding away
+        from zero (12 exact halves on a 256 x 128 layer).
         """
+        if self._paint:
+            return [
+                [_sixteenth(x), _sixteenth(y)] for x, y in self._absolute(box, points)
+            ]
         return [
             [_fixed_point(x), _fixed_point(y)] for x, y in self._absolute(box, points)
         ]
@@ -464,9 +481,12 @@ class Shape:
         in a 64 px comp), or 1 x 1 on a text or shape layer (see
         `AVLayer._mask_scale`). Read on demand rather than snapshotted at
         parse time, so it follows the layer if its source is later replaced.
+        A paint stroke's Path is stored against the layer's size.
         """
         if self._layer is None:
             return None
+        if self._paint:
+            return float(self._layer.width), float(self._layer.height)
         return cast("AVLayer", self._layer)._mask_scale
 
     def _stored_vertices(self) -> list[list[float]]:

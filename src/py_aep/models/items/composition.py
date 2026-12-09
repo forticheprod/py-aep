@@ -1540,7 +1540,7 @@ class CompItem(AVItem):
             return build_slider_cctl(
                 name,
                 uuid_str,
-                float(cast("float", prop.value)),
+                float(cast("float", prop._own_value())),
                 float(min_v) if min_v is not None else 0.0,
                 float(max_v) if max_v is not None else 100.0,
                 comp_id,
@@ -1549,15 +1549,21 @@ class CompItem(AVItem):
             )
         if plan.controller_type == CONTROLLER_CHECKBOX:
             return build_checkbox_cctl(
-                name, uuid_str, bool(prop.value), comp_id, layer_id, plan.path_json
+                name,
+                uuid_str,
+                bool(prop._own_value()),
+                comp_id,
+                layer_id,
+                plan.path_json,
             )
         if plan.controller_type == CONTROLLER_COLOR:
-            rgba = [float(c) for c in cast("list[float]", prop.value)]
+            rgba = [float(c) for c in cast("list[float]", prop._own_value())]
             rgba = (rgba + [1.0, 1.0, 1.0, 1.0])[:4]
             return build_color_cctl(
                 name, uuid_str, rgba, comp_id, layer_id, plan.path_json
             )
-        text = prop.value.text if isinstance(prop.value, TextDocument) else ""
+        document = prop._own_value()
+        text = document.text if isinstance(document, TextDocument) else ""
         return build_text_cctl(
             name,
             uuid_str,
@@ -1759,7 +1765,19 @@ class CompItem(AVItem):
         source with audio.
         Read-only.
         """
-        return any(layer.has_audio for layer in self.av_layers)
+        # Each nested composition is read once, however often it is used.
+        seen: set[CompItem] = {self}
+        pending: list[CompItem] = [self]
+        while pending:
+            for layer in pending.pop().av_layers:
+                source = layer.source
+                if isinstance(source, CompItem):
+                    if source not in seen:
+                        seen.add(source)
+                        pending.append(source)
+                elif source is not None and source.has_audio:
+                    return True
+        return False
 
     @property
     def markers(self) -> list[MarkerValue]:
@@ -1805,6 +1823,13 @@ class CompItem(AVItem):
         for layer in self.camera_layers:
             if layer.active:
                 return layer
+        return None
+
+    def _active_camera_at(self, time: float) -> CameraLayer | None:
+        """The front-most enabled camera layer active at `time`, or `None`."""
+        for camera in self.camera_layers:
+            if camera.enabled and camera.in_point <= time < camera.out_point:
+                return camera
         return None
 
     def layer(

@@ -107,6 +107,15 @@ def _validate_collapse_transformation(value: bool, obj: AVLayer) -> None:
         )
 
 
+def _validate_three_d_per_char(value: bool, obj: AVLayer) -> None:
+    validate_bool(value)
+    if obj._ldta.layer_type != LayerType.TEXT:
+        raise AttributeError(
+            f"Can not set three_d_per_char on layer {obj.name!r} because it is "
+            "not a text layer."
+        )
+
+
 class AVLayer(Layer):
     """
     The `AVLayer` object provides an interface to those layers that contain
@@ -219,7 +228,8 @@ class AVLayer(Layer):
     )
     """`True` if this layer is a 3D layer. Read / Write.
 
-    Setting it leaves [environment_layer][] as it is (After Effects 2026)."""
+    Setting it leaves [environment_layer][] as it is, turning it off turns
+    [three_d_per_char][] off (After Effects 2026)."""
 
     @property
     def is_3d(self) -> bool:
@@ -248,10 +258,15 @@ class AVLayer(Layer):
     three_d_per_char = ChunkField.bool(
         "_ldta",
         "three_d_per_char",
+        validate=_validate_three_d_per_char,
+        post_set="_on_three_d_per_char_set",
     )
     """`True` if this layer has the Enable Per-character 3D switch set,
     allowing its characters to be animated off the plane of the text
-    layer. Applies only to text layers. Read / Write."""
+    layer. Applies only to text layers. Read / Write.
+
+    Setting it makes the layer 3D, turning it off leaves the layer 3D
+    (After Effects 2026)."""
 
     _source_id = ChunkField[int]("_ldta", "source_id")
     """The ID of the source item for this layer. 0 for a text layer. Read-only."""
@@ -364,6 +379,13 @@ class AVLayer(Layer):
         # toggled, and normalizes a 2-D layer's dead Scale Z to 100 in the
         # chunk on either side of it - so the setter always writes through.
         apply_dimensionality_naming(self, reset_scale_z=True)
+        if not self._ldta.three_d_layer:
+            self._ldta.three_d_per_char = False
+
+    def _on_three_d_per_char_set(self) -> None:
+        if self._ldta.three_d_per_char and not self._ldta.three_d_layer:
+            # Through the 3-D switch, with all a toggle does.
+            self.three_d_layer = True
 
     @property
     def _matte_layer_id(self) -> int:
@@ -386,13 +408,7 @@ class AVLayer(Layer):
             return False
         if hasattr(source, "main_source") and source.main_source.is_still:  # ty: ignore[missing-attribute]
             return False
-        if self.time_remap_enabled:
-            return False
-        if source.duration <= 0:
-            return False
-        if self.stretch < 0:
-            return False
-        return True
+        return not self.time_remap_enabled and source.duration > 0
 
     @property
     def in_point(self) -> float:
@@ -405,7 +421,7 @@ class AVLayer(Layer):
         -150 % layer starting at 1.3 s), as After Effects reports it.
         """
         raw = super().in_point
-        if not self._should_clamp_times():
+        if self.stretch < 0 or not self._should_clamp_times():
             return raw
         return max(raw, self.start_time)
 
@@ -421,11 +437,14 @@ class AVLayer(Layer):
         non-still footage layers without time remapping. Read / Write.
 
         On a time-reversed layer the out point is the earlier end (see
-        [in_point][]).
+        [in_point][]), at most where the source starts (After Effects
+        2026).
         """
         raw = super().out_point
-        if not self._should_clamp_times():
+        if not self._should_clamp_times() or self._protected_regions() is not None:
             return raw
+        if self.stretch < 0:
+            return min(raw, self._time_origin)
         assert self.source is not None  # _should_clamp_times guards
         source_duration = self.source.duration
         max_out = float(self.start_time + source_duration * self._stretch_factor)
@@ -688,7 +707,7 @@ class AVLayer(Layer):
         eval_time = self._geometry_time(time)
         comp = self.containing_comp
         world = self._world_matrix(eval_time)
-        camera = self._active_camera_at(eval_time) if self.three_d_layer else None
+        camera = comp._active_camera_at(eval_time) if self.three_d_layer else None
         origin, direction = camera_ray(
             camera,
             [point[0], point[1]],
@@ -698,13 +717,6 @@ class AVLayer(Layer):
             eval_time,
         )
         return _finite(intersect_layer_plane(world, origin, direction))
-
-    def _active_camera_at(self, time: float) -> Layer | None:
-        """The front-most enabled camera layer active at `time`, or `None`."""
-        for camera in self.containing_comp.camera_layers:
-            if camera.enabled and camera.in_point <= time < camera.out_point:
-                return camera
-        return None
 
     def calculate_transform_from_points(
         self,
@@ -814,7 +826,7 @@ class AVLayer(Layer):
                 "source_rect_at_time does not model text animators"
             )
         path_options = cast("PropertyGroup", text["ADBE Text Path Options"])
-        if path_options["ADBE Text Path"].value:
+        if cast("Property", path_options["ADBE Text Path"])._own_value():
             raise NotImplementedError(
                 "source_rect_at_time does not model text on a path"
             )

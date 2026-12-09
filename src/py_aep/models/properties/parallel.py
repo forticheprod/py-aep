@@ -262,6 +262,7 @@ class _ShapeKind(ParallelKind):
     header_item_type = LdatItemType.no_value
     aliases_static_value = True
     linear_ease_speed = 1.0
+    can_materialize_wrapper = True
 
     def held_value(self, prop: Property, time: float) -> Any:
         # A path interpolates: a key added between two keys takes the
@@ -269,7 +270,7 @@ class _ShapeKind(ParallelKind):
         # 0.7 s on a 0 -> 2 s LINEAR segment, [[7, 3.5], [117.5, 0],
         # [107, 114]]).
         if not prop.keyframes:
-            return prop._value
+            return prop._own_value()
         between = prop.value_at_time(time)
         if isinstance(between, Shape) and between._tensions is not None:
             # AE 2026 keys a RotoBezier in-between with the tensions it blends
@@ -291,7 +292,23 @@ class _ShapeKind(ParallelKind):
             cast("ListChunk", value_chunk),
             prop._containing_layer,
             prop if prop.match_name == "ADBE Mask Shape" else None,
+            prop.match_name == "ADBE Paint Shape",
         )
+
+    def on_wrap(self, prop: Property) -> None:
+        # Only a paint stroke's Path gets here. The values AE writes for a
+        # drawn stroke, in all 5137 of the production samples, the aspect
+        # being the layer's width over its height.
+        layer = prop._containing_layer
+        t = prop._tdb4
+        t._spatial_static_flags = 0x07
+        t._pad2a = 1
+        t._value_hint_type = 2
+        t._cvot_flags = 0x07
+        t._no_value_flags = 0x01
+        t._type_flags = 0x08
+        t._spatial_marker = True
+        t.pixel_aspect = layer.width / layer.height
 
 
 class _GradientKind(ParallelKind):

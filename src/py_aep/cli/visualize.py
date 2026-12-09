@@ -229,15 +229,16 @@ def build_property_node(prop: Property) -> dict[str, Any]:
         attrs["keyframes"] = len(prop.keyframes)
     if prop.expression_enabled and prop.expression:
         attrs["expression"] = True
-    if prop.value is not None and not prop._animated:
+    value = prop._own_value()
+    if value is not None and not prop._animated:
         # Format value for display
-        if isinstance(prop.value, (list, tuple)):
-            if len(prop.value) <= 4:
-                attrs["value"] = prop.value
-        elif isinstance(prop.value, float):
-            attrs["value"] = round(prop.value, 2)
+        if isinstance(value, (list, tuple)):
+            if len(value) <= 4:
+                attrs["value"] = value
+        elif isinstance(value, float):
+            attrs["value"] = round(value, 2)
         else:
-            attrs["value"] = prop.value
+            attrs["value"] = value
 
     return {
         "type": "Property",

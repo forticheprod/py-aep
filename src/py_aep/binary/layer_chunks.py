@@ -6,6 +6,8 @@ so it reads as `None` from older files and is omitted on write when absent.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from attrs import define
 
 from ..enums import LayerType
@@ -22,6 +24,9 @@ from .fmt_field import (
     u4_field,
 )
 from .registry import register
+
+if TYPE_CHECKING:
+    from fractions import Fraction
 
 # Offset of source_id (u4 big-endian) within a LIST:Layr raw body:
 # chunk_type "ldta" (4) + body_size (4) + 40 bytes into ldta body = 48.
@@ -166,7 +171,7 @@ class LdtaChunk(Chunk):
         return self.in_point_dividend / self.in_point_divisor
 
     @in_point.setter
-    def in_point(self, value: float) -> None:
+    def in_point(self, value: float | Fraction) -> None:
         self.in_point_dividend, self.in_point_divisor = to_dividend_divisor(value)
 
     @property
@@ -175,7 +180,7 @@ class LdtaChunk(Chunk):
         return self.out_point_dividend / self.out_point_divisor
 
     @out_point.setter
-    def out_point(self, value: float) -> None:
+    def out_point(self, value: float | Fraction) -> None:
         self.out_point_dividend, self.out_point_divisor = to_dividend_divisor(value)
 
     @property

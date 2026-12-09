@@ -234,7 +234,7 @@ def classify_property(prop: Property) -> int | None:
         # so a value-less 1-D property (e.g. `ADBE Layer Source Alternate`)
         # cannot back one - reporting it addable made
         # `add_to_motion_graphics_template` raise instead of returning False.
-        if prop.value is None:
+        if prop._own_value() is None:
             return None
         return CONTROLLER_SLIDER
     return None
@@ -299,7 +299,7 @@ def font_caps_json(prop: Property) -> str:
     current TextDocument (AE 2025 key order)."""
     from ..models.text.text_document import TextDocument  # noqa: PLC0415
 
-    value = prop.value
+    value = prop._own_value()
     font = ""
     size: int | float = 0
     if isinstance(value, TextDocument):

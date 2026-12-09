@@ -82,6 +82,24 @@ _HIDDEN_BUT_EXPRESSIONABLE: frozenset[str] = frozenset(
     {"ADBE Paint Transfer Mode", "ADBE Paint Duration"}
 )
 
+# Paint streams only a clone stroke takes an expression on (AE 2026, the
+# clone strokes of an ExtendScript export).
+_CLONE_EXPRESSIONABLE: frozenset[str] = frozenset(
+    {"ADBE Paint Clone Position", "ADBE Paint Clone Time Shift"}
+)
+
+
+def _clone_stroke(prop: Property) -> bool:
+    """Whether `prop`'s paint stroke clones, its Clone Source Type 2."""
+    options = prop._parent_property
+    if options is None:
+        return False
+    for child in options.properties:
+        if child.match_name == "ADBE Paint Clone Source Type":
+            return cast("Property", child).value == 2
+    return False
+
+
 # `CompItem.renderer` of Classic 3D, which draws a 3D layer as a flat plane.
 _CLASSIC_3D = "ADBE Advanced 3d"
 
@@ -142,6 +160,10 @@ def resolve_can_set_expression(prop: Property) -> bool:
         return False
 
     if prop._is_in_effect():
+        if mn in _CLONE_EXPRESSIONABLE:
+            return _clone_stroke(prop)
+        if mn in _CANSETEXPR_FALSE_OVERRIDES:
+            return False
         # What the plugin hides: AE's stored flag, then the parameter's
         # PF_PUI_INVISIBLE flag, all a synthesized parameter has.
         tdsb = prop._tdsb
@@ -232,7 +254,7 @@ def resolve_can_set_expression(prop: Property) -> bool:
     # AE shows a stroke's miter limit only while it joins by miter.
     if mn == "ADBE Vector Stroke Miter Limit" and parent is not None:
         join = parent.property("ADBE Vector Stroke Line Join")
-        return join.value == _MITER_JOIN
+        return cast("Property", join)._own_value() == _MITER_JOIN
 
     return True
 

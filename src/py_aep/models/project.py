@@ -1913,7 +1913,7 @@ class Project:
                     for kf in source_text.keyframes
                 ]
             else:
-                entries = [(cast("TextDocument", source_text.value), 0.0)]
+                entries = [(cast("TextDocument", source_text._own_value()), 0.0)]
             for doc, layer_time in entries:
                 if doc is None:
                     continue
@@ -1975,7 +1975,7 @@ class Project:
         for _layer, source_text in self._iter_text_source_properties():
             docs = [cast("TextDocument", kf.value) for kf in source_text.keyframes]
             if not docs:
-                docs = [cast("TextDocument", source_text.value)]
+                docs = [cast("TextDocument", source_text._own_value())]
             docs = [doc for doc in docs if doc is not None]
             if docs and _replace_layer_font(docs, from_name, to_name):
                 changed = True
