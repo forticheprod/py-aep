@@ -441,6 +441,13 @@ def nice_forward(prop: Property, value: object) -> object:
     return value
 
 
+def _rate_units(prop: Property, vel: list) -> list:
+    """A stream's rate of change in expression units, two components on a
+    2-D layer, like the value."""
+    vel = cast("list", swap_channels(prop, vel[: live_dims(prop, vel)]))
+    return [nice_forward(prop, x) for x in vel]
+
+
 def expression_units(prop: Property, value: object) -> object:
     """A stream value, stored or reported, as an expression reads it."""
     value = plain(value)
@@ -507,10 +514,15 @@ def _evaluate(
         text = "value"
     ctx = EvalContext(prop, time, run, active + (prop,))
     raw = run.engine.evaluate(text, ctx)
-    if not legacy and isinstance(raw, HProp) and raw.ctx is not ctx:
-        # The JavaScript engine reads a property result at the evaluation's
-        # time, one in a layer's source composition too (AE 2026 and 2022).
-        raw = raw.value_at(ctx.time)
+    if (
+        not legacy
+        and isinstance(raw, HProp)
+        and (raw.ctx is not ctx or ctx.time != ctx.start_time)
+    ):
+        # The JavaScript engine reads a property result at the time the
+        # evaluation started, posterizeTime aside, one in a layer's source
+        # composition too (AE 2026 and 2022).
+        raw = raw.value_at(ctx.start_time)
     if prop.property_value_type == PVT.TEXT_DOCUMENT:
         if isinstance(raw, HStyle):
             return raw.text_of(cast("str", ctx.pre_value(prop, ctx.time)))
@@ -591,6 +603,8 @@ class EvalContext:
             comp_time = self.layer._exact_comp_time(Fraction(layer_ticks, base))
             self.time = float(comp_time)
             self.comp_ratio = _ae_comp_time(self.layer, layer_ticks, base)
+        # The time the evaluation started at, before any posterizeTime.
+        self.start_time = self.time
         self._key_cache: dict = {}
         self.random_seed: float | None = None
         self.layer_id = int(self.layer._ldta.layer_id)
@@ -607,11 +621,13 @@ class EvalContext:
             self._rng = core.ExprRandom.seeded(self.layer_id, self.sid, self.time, 0.0)
         return self._rng
 
-    def at(self, time: float) -> EvalContext:
+    def at(self, time: float, tb: int) -> EvalContext:
         """This evaluation at another composition time, the time a layer's
-        source composition is read at."""
+        source composition of timebase `tb` is read at."""
         other = copy.copy(self)
+        other.tb = tb
         other.time = time
+        other.comp_ratio = (ae_time.snap_tick(time, tb), tb)
         other._rng = None
         other._key_cache = {}
         return other
@@ -757,9 +773,7 @@ class EvalContext:
         else:
             # An unkeyed stream stands still.
             return [0.0] * live_dims(prop, plain(prop._own_value())), None
-        # Two components on a 2-D layer, like the value.
-        vel = cast("list", swap_channels(prop, vel[: live_dims(prop, vel)]))
-        return [nice_forward(prop, x) for x in vel], speed
+        return _rate_units(prop, vel), speed
 
     def velocity_at_tick(
         self, prop: Property, tu: int, ts: float
@@ -773,8 +787,7 @@ class EvalContext:
         # Stored units for a stream ae_keys reads, display units otherwise.
         factor = prop._speed_factor if ae_keys.supported(prop) else 1.0
         vel, speed = flat_velocity(prop, [x * factor for x in raw])
-        vel = cast("list", swap_channels(prop, vel[: live_dims(prop, vel)]))
-        return [nice_forward(prop, x) for x in vel], speed
+        return _rate_units(prop, vel), speed
 
     def wiggle_seed(self) -> float:
         if self.random_seed is not None:
@@ -1103,11 +1116,13 @@ class EvalContext:
             return MISSING
         # A negative rate counts as its magnitude.
         f = abs(ops.arg_num(fps, self.legacy, 1, "posterizeTime"))
+        # On the layer's ticks, as the time the evaluation starts at (AE 2026,
+        # a 200 % layer).
+        base = int(self.prop._layer_timebase)
         # a rate of 0 sets the time to 0
-        if f == 0.0:
-            self.time = 0.0
-        else:
-            self.time = snap_round(math.floor(self.time * f) / f, self.tb)
+        tick = ae_time.snap_tick(math.floor(self.time * f) / f if f else 0.0, base)
+        self.time = tick / base
+        self.comp_ratio = (tick, base)
         self._rng = core.ExprRandom.seeded(
             self.layer_id, self.sid, self.time, self.random_seed or 0.0
         )
@@ -1737,7 +1752,8 @@ class HLayer(HostObject):
             if hasattr(source, "layers"):
                 # Its layers read at the layer's source time (AE 2026 and
                 # 2022, a time-remapped precomp).
-                return HComp(ctx.at(self._source_time()), source)
+                tb = int(source._cdta.internal_timebase)
+                return HComp(ctx.at(self._source_time(), tb), source)
             return HSource(ctx, source)
         if name == "propertyIndex":
             raise MethodArgsError("propertyIndex can’t be used on this Property")
@@ -1768,10 +1784,15 @@ class HLayer(HostObject):
         [-10800, 10800] s and snaps it to the layer's ticks, half up, before
         mapping it (AE 2026)."""
         L = self.layer
+        remapped = getattr(L, "time_remap_enabled", False)
+        if t is ABSENT and not remapped:
+            # The evaluation's own comp time, mapped as AE maps it (AE 2026, a
+            # -150 % layer reads 4 - 1/3072 s at 0, not 4 - 1/3000 s).
+            return _ae_layer_seconds(L, self.ctx.comp_ratio)
         base = int(L._layer_timebase())
         ticks = ae_time.snap_tick(_held_time(self._t(t, 1, "sourceTime")), base)
         tt = ticks / base
-        if getattr(L, "time_remap_enabled", False):
+        if remapped:
             remap = cast("Property", L["ADBE Time Remapping"])
             value = float(cast("float", self.ctx.pre_value(remap, tt)))
             source = L.source
@@ -1896,11 +1917,6 @@ class HLayer(HostObject):
         world = build_world_matrix(camera, tt, as_parent=True)
         return aspect_scale(aspect) @ world, zoom
 
-    def _square_world_m(self, tt: float) -> Mat4:
-        """The world matrix widened to square pixels, as the camera's is."""
-        aspect = float(self.layer.containing_comp.pixel_aspect)
-        return aspect_scale(aspect) @ self._world_m(tt)
-
     def _comp_m(self, tt: float) -> Mat4:
         world = self._world_m(tt)
         if not self._is_3d():
@@ -1923,8 +1939,9 @@ class HLayer(HostObject):
                 [0.0, 0.0, 0.0, 1.0],
             ]
         )
-        m = project @ (_inverse4(camera) @ self._square_world_m(tt))
-        m = aspect_scale(1.0 / float(comp.pixel_aspect)) @ m
+        aspect = float(comp.pixel_aspect)
+        m = project @ (_inverse4(camera) @ (aspect_scale(aspect) @ world))
+        m = aspect_scale(1.0 / aspect) @ m
         return centre @ m
 
     def _space_num(self, v: object, position: int, fn: str) -> float:
@@ -1968,7 +1985,9 @@ class HLayer(HostObject):
             return self._convert([x, y], tt, True, "from")[:2]
         error = ExprError("Couldn’t project comp point onto layer in " + fn)
         camera, zoom = self._camera(tt)
-        m = _inverse4(camera) @ self._square_world_m(tt)
+        # The layer in the camera's square pixels.
+        aspect = float(self.layer.containing_comp.pixel_aspect)
+        m = _inverse4(camera) @ (aspect_scale(aspect) @ self._world_m(tt))
         corners = []
         for u, v in ((0.0, 0.0), (0.0, 100.0), (100.0, 100.0), (100.0, 0.0)):
             corners.append(_project4(m, [u, v, 0.0]))
@@ -2549,11 +2568,17 @@ def _arc_table(c: list, samples: int) -> list:
     return table
 
 
+@functools.lru_cache(maxsize=1024)
+def _curve_length(points: tuple) -> float:
+    """The length of the curve of these control points on 1024 samples."""
+    return _arc_table([list(p) for p in points], 1024)[-1][1]
+
+
 def _t_at(c: list, s: float) -> float:
     """The t at length `s` along the curve, read off 100 samples (AE 2026)."""
     table = _arc_table(c, 100)
     total = table[-1][1]
-    if not (s >= 0.0 and abs(s) >= 1e-10):
+    if not s >= 1e-10:
         return 0.0
     if s > total or abs(s - total) < 1e-10:
         return 1.0
@@ -2578,7 +2603,7 @@ def _path_at(points: list, closed: bool, pct: float) -> tuple:
     lengths = []
     total = 0.0
     for c in curves:
-        length = _arc_table(c, 1024)[-1][1]
+        length = _curve_length(tuple(tuple(p) for p in c))
         starts.append(total)
         lengths.append(length)
         total = total + length
@@ -2882,8 +2907,7 @@ class HKey(HostObject):
 
 # The rate and noise members py_aep does not evaluate on a path.
 _PATH_RATES = frozenset(
-    ["wiggle", "temporalWiggle", "smooth", "velocity", "speed"]
-    + ["velocityAtTime", "speedAtTime"]
+    ["wiggle", "temporalWiggle", "smooth", "velocityAtTime", "speedAtTime"]
 )
 
 
@@ -2961,17 +2985,17 @@ class HProp(HostObject):
         ):
             # A text property has no noise, loop or rate members (AE 2026).
             return MISSING
+        if is_path(p) and name == "velocity":
+            # A path has no velocity (AE 2026, both engines).
+            return MISSING
+        if is_path(p) and name == "speed":
+            return self._path_speed()
         if is_path(p) and name in _PATH_RATES:
-            if name == "velocity" and self.ctx.legacy:
-                # The legacy engine's path has no velocity (AE 2026).
-                return MISSING
 
             def unsupported(*args: object) -> object:
                 raise UnsupportedError(f"{name} of a path is not supported")
 
-            return (
-                unsupported() if name in ("velocity", "speed") else HostFn(unsupported)
-            )
+            return HostFn(unsupported)
         if name == "wiggle":
             return HostFn(self._wiggle)
         if name == "temporalWiggle":
@@ -3321,7 +3345,7 @@ class HProp(HostObject):
         n = len(kfs) if c == 0 else int(c)
         if len(kfs) < 2:
             return self.value_at(t)
-        _, ts = ae_keys.tick(self.prop, t)
+        ts = kfs[0]._timebase
         first = kfs[0].time_units
         last = kfs[-1].time_units
         edge_u = first if loop_in else last
@@ -3368,6 +3392,24 @@ class HProp(HostObject):
             return at(ae_time.snap_tick(x, ts))
 
         return _loop_at(kind, loop_in, edge, now, period, at_seconds)
+
+    def _path_speed(self) -> float:
+        """A path's speed, the rate of its keys' progress over the chord's.
+        0 outside the keys and on a hold, 1 between LINEAR keys, their
+        ends included (AE 2026, both engines)."""
+        kfs = self.prop.keyframes
+        if len(kfs) < 2:
+            return 0.0
+        tu, _ = ae_keys.tick(self.prop, self.ctx.time)
+        if tu < kfs[0].time_units or tu > kfs[-1].time_units:
+            return 0.0
+        i = ae_keys.segment_start(kfs, tu)
+        sides = (kfs[i].out_interpolation_type, kfs[i + 1].in_interpolation_type)
+        if KIT.HOLD in sides:
+            return 0.0
+        if sides == (KIT.LINEAR, KIT.LINEAR):
+            return 1.0
+        raise UnsupportedError("speed of an eased path is not supported")
 
     def _loop_now(self) -> float:
         """The layer second a loop reads the current time at. AE maps the
