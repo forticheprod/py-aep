@@ -3762,6 +3762,12 @@ All other bits (2, 3, 5-8, 12, 14-23, 25-31) are 0 in all 1.1 million
 `tdsb` chunks of the sample corpus; in particular there is no saved
 "locked ratio" bit 12.
 
+AE 2026 reads bit 1 of a paint stroke's streams and keeps it through open
+and save: an `ADBE Paint Diameter` stored hidden reads its value, refuses a
+script write and reports `canSetExpression` false, and a clone stream stored
+visible on a brush stroke takes both. `ADBE Paint Transfer Mode` and `ADBE
+Paint Duration` are stored hidden and still take a script write.
+
 Values in AE's own files: a visible stream stores 0x1, a hidden one 0x3. A
 separable Position that is not separated stores 0x1 on `ADBE Position` and
 0x3 on `ADBE Position_0`/`_1`/`_2`; once separated, 0x803 on the leader and
@@ -4024,7 +4030,7 @@ reports:
 |---|---|
 | `ADBE Opacity`, `ADBE Scale`, `ADBE Mask Opacity` | A fraction: 1.0 = 100 %. AE 2026 stores the percent times 0.01, so 70 is stored as 0.7000000000000001 and not 0.7, as 597 of the 633 sample values that tell the two formulas apart are. |
 | Colours | Four doubles A, R, G, B in 0-255 (opaque red = 255, 255, 0, 0). Each is the component's float32 value times 255, so 0.2 is stored as 51.00000075995922, in every non-whole colour component of the AE 2025 and 2026 samples, static or keyed. |
-| Effect point parameters | A fraction of the layer's width and height (0.5 = centre). So are a paint stroke's Anchor Point, Position and Clone Position. A pair that is not spatial, `ADBE Paint Duration` (start and length in seconds), is stored as ExtendScript reports it (AE 2026, 1,336 drawn strokes of a production file). |
+| Effect point parameters | A fraction of the layer's width and height (0.5 = centre). So are a paint stroke's Anchor Point and Position, of the composition's on an adjustment layer, and its Clone Position, a fraction of the stroke's Clone Source layer, the painted layer while it names none (AE 2026, a 300 x 120 layer in a 500 x 500 composition cloning a 400 x 200 one: Position 10, 20 stores 0.0333, 0.1667, and 0.02, 0.04 once the layer is an adjustment layer; a Clone Position of 30, 40 stores 0.075, 0.2). Changing the Clone Source keeps the stored fraction. A pair that is not spatial, `ADBE Paint Duration` (start and length in seconds), is stored as ExtendScript reports it (AE 2026, 1,336 drawn strokes of a production file), with -32000 and 32000 in its [`tdum`](#tdum) and `tduM`, without which AE 2026 refuses it ("missing data in file"). |
 | Position, Anchor Point, rotations, Light Intensity, most others | The value ExtendScript reports (pixels, degrees, percent, seconds). |
 
 ### `tdum`
@@ -4203,7 +4209,7 @@ gradients), one ease for the whole value:
 |---|---|---|---|
 | 0x08 | 4 | u4 | Spatial flags: bit 0 spatial continuous (`spatialContinuous`), bit 1 spatial auto-Bezier (`spatialAutoBezier`). 1 or 3 on spatial keys, 0 elsewhere. |
 | 0x0C | 4 | u4 | 0 in every sample. |
-| 0x10 | 8 | f8 | Length of the segment to the next keyframe, 0 on the last keyframe: the motion path's arc length for spatial streams (in the measuring units of [`tdb4`](#tdb4) 0x18), the colour distance in 0-255 units for colours (360.62 = 255 x sqrt(2) from red to blue), the segment duration in seconds for Orientation, paths and gradients. Some samples store 0 here; files that store 0 open normally. |
+| 0x10 | 8 | f8 | Length of the segment to the next keyframe, 0 on the last keyframe: the motion path's arc length for spatial streams (in the measuring units of [`tdb4`](#tdb4) 0x18), the colour distance in 0-255 units for colours (360.62 = 255 x sqrt(2) from red to blue), the segment duration in seconds for Orientation, paths and gradients. Some samples store 0 here; files that store 0 open normally. AE 2026 does not read it: a keyed point reads the same values with 0, the true length or 5.0 stored. A spatial key a script adds with `setValueAtTime` stores the length of a zero-length segment instead, AE's sum of 127 chords at the previous key's value, about 1e-15 for a fraction and 1e-12 for pixels. |
 | 0x18 | 8 | f8 | In speed (one value: units per second along the path for spatial streams). |
 | 0x20 | 8 | f8 | In influence (fraction). |
 | 0x28 | 8 | f8 | Out speed. |
@@ -4462,7 +4468,7 @@ One bezier path value.
 |---|---|---|
 | [`shph`](#shph) | 1, required | Path header: open/closed flag and the box the points are normalized to. |
 | [`LIST:list`](#listlist) | 1, required | The points: an [`lhd3`](#lhd3) followed by an [`ldat`](#ldat) of 8-byte items (below). |
-| [`LIST:pnts`](#listpnts) | 0-1 | Paint stroke dynamics (`ADBE Paint Shape` only). |
+| [`LIST:pnts`](#listpnts) | 1 on `ADBE Paint Shape`, else 0 | Paint stroke dynamics. AE 2026 refuses a paint path without it ("didn't find rotobez tension atom in file"). |
 | [`omtn`](#omtn) | 1, required | RotoBezier tensions, often empty but always present. |
 | [`fth5`](#fth5) | 0-1 | Variable-width feather points (closed mask paths only). |
 
@@ -4529,10 +4535,18 @@ owns it (measured on AE 2026):
   group.
 - `ADBE Paint Shape`: small fractions of the layer size, relative to the
   stroke's `ADBE Paint Position` (inferred from the samples). AE reports
-  them times the layer size, rounded to a quarter pixel (AE 2026, every
-  point of 17 drawn strokes). A stroke added by script stores no
-  `ADBE Paint Shape` and reports the open path
-  `[[w / 4, h / 4], [3 w / 4, 3 h / 4]]` of a `w` x `h` layer.
+  them times the layer size, rounded to 1/16 pixel (AE 2026, 240 points
+  written on layers 200, 1920 and 37 pixels wide, up to 10,000 pixels from
+  the origin), a half rounding away from zero (12 exact halves on a
+  256 x 128 layer). The size is the layer's on an adjustment layer too,
+  where the stroke's points take the composition's. A stroke added by
+  script stores no `ADBE Paint Shape` and
+  reports the open path `[[w / 4, h / 4], [3 w / 4, 3 h / 4]]` of a `w` x
+  `h` layer. A path written into such a stroke in an
+  [`LIST:om-s`](#listom-s) with the [`tdb4`](#tdb4) of a drawn stroke is
+  read and painted by AE 2026. That `tdb4` stores the layer's width over
+  its height at 0x18 (5,111 of the 5,137 drawn strokes of the production
+  samples, the rest 1.0).
 
 Two more values belong to a mask path but live in the Mask Shape's stream:
 
@@ -4659,6 +4673,48 @@ lists `ADBE Paint Transfer Mode`, `ADBE Paint Duration`, `ADBE Paint Shape`,
 `ADBE Paint Nibbler Group` (AE 2026, a stroke added by script and the drawn
 strokes of a production file).
 
+Each stream of a stroke stores one set of [`tdb4`](#tdb4) fields, the same
+when AE 2026 sets it from a script and in the 5,138 drawn strokes of the
+production samples, saved by AE 15.1 to 2026. Keying a stream clears bit 0
+of 0x04 and the key flags at 0x4E, and changes nothing else.
+
+| Streams | 0x04 | 0x06 | 0x08 | 0x0A | 0x3B | 0x3C | 0x4E |
+|---|---|---|---|---|---|---|---|
+| Begin, End, Diameter, Hardness, Roundness, Tip Spacing, Opacity, Flow, Clone Time Shift | 0x01 | 0 | 0xFFFF | 0xFFFF | 0x04 | 8 | 0 |
+| Angle, Rotation | 0x01 | 0 | 0x0002 | 0xFFFF | 0x08 | 9 | 0 |
+| Scale | 0x01 | 0 | 0xFFFF | 0xFFFF | 0x08 | 9 | 0 |
+| Color | 0x07 | 0 | 0x0002 | 0xFFFF | 0x01 | 1 | 1 |
+| Anchor Point, Position, Clone Position | 0x0F | 3 | 0xFFFF | 0xFFFF | 0x08 | 9 | 1 |
+| Transfer Mode, Target Channels, Clone Source Type | 0x01 | 0 | 0x0002 | 0x0000 | 0x04 | 4 | 0 |
+| Duration | 0x01 | 0 | 0xFFFF | 0x0000 | 0x08 | 9 | 0 |
+
+AE 2026 writes 0x08, 0x3B and 0x3C again when it saves a project and keeps
+0x04, 0x06, 0x0A and 0x4E as the file has them. A static Color, Anchor
+Point, Position or Clone Position stored with other values in those four
+reads as its default, and AE drops it on the next save. No sample stores
+`ADBE Paint Clone Time` and no script can set it; AE gives it the 0x08, 0x3B
+and 0x3C of Clone Time Shift. A point a script sets or keys keeps 0.0001 at
+0x10 and 1.0 at 0x18, where a drawn stroke's Position holds its layer's
+width / height at 0x18. Diameter stores 1 and 200 in its [`tdum`](#tdum) and
+`tduM`, Scale -32000 and 32000; AE reports 1 and 2500 for the first and no
+bounds for the second.
+
+Which streams a stroke hides ([`tdsb`](#tdsb) bit 1) follows its type, the
+[`pnta`](#pnta) before it, in every stored stream of the samples:
+
+| Stream | Brush | Eraser | Clone |
+|---|---|---|---|
+| Duration, Clone Source Type | hidden | hidden | hidden |
+| Clone Layer | hidden | hidden | shown |
+| Clone Position, Clone Time Shift | not stored | not stored | shown |
+| Color | shown | hidden | hidden |
+| Target Channels | not stored | hidden | not stored |
+| every other stream | shown | shown | shown |
+
+On a brush stroke added by script, AE 2026 stores Transfer Mode and Duration
+hidden, leaves Target Channels shown and refuses a script write on the five
+clone streams.
+
 | Child | Occurs | Description |
 |---|---|---|
 | [`tmds`](#tmds) | 1 | Time of each path vertex. |
@@ -4671,7 +4727,10 @@ strokes of a production file).
 
 The order above is the same in all 1,765 strokes of the two production
 samples that contain paint. No sample has ExtendScript ground truth for these
-values; the meanings below are inferred from the tags and the values.
+values; the meanings below are inferred from the tags and the values. AE 2026
+opens and paints a path whose list holds one [`tmds`](#tmds) record per
+vertex 0.01 s apart, and channels at their two-record values of 1.0 (0.0 for
+[`angl`](#angl)).
 
 ### `tmds`
 

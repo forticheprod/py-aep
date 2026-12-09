@@ -6,8 +6,8 @@ the source composition's time into runs. Stretching plays the protected
 runs at 100 % and spreads the rest of the stretched duration evenly over
 the other runs. When the stretched duration is too short for that, each
 other run takes one frame of the containing composition and the protected
-runs share what is left. Rules measured on After Effects 2026 with layers
-stretched to 200, 50, 30, 25 and -150 %:
+runs share what is left. The rules below were measured on After Effects
+2026 with layers stretched to 200, 50, 30, 25 and -150 %.
 
 - Times are counted in the source composition's ticks, the ticks of its
   duration. A marker's time and duration are converted to them rounded
@@ -136,7 +136,7 @@ def runs(
         if start >= end:
             continue
         last = out[-1][1] if out else 0
-        if out and start < last:
+        if start < last:
             if end > last:
                 out[-1] = (out[-1][0], end, True)
             continue

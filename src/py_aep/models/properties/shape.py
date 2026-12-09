@@ -27,6 +27,12 @@ if TYPE_CHECKING:
     from .property import Property
 
 
+def _sixteenth(coordinate: float) -> float:
+    """A coordinate on the 1/16 pixel grid, a half rounding away from zero."""
+    rounded = math.floor(abs(coordinate) * 16.0 + 0.5) / 16.0
+    return -rounded if coordinate < 0.0 and rounded else rounded
+
+
 def _fixed_point(coordinate: float) -> float:
     """A float32 path coordinate as ExtendScript reports it.
 
@@ -429,13 +435,13 @@ class Shape:
 
         AE reports each coordinate of `_absolute` as 16.16 fixed point.
         Matches every path AE exported for the samples, digit for digit.
-        A paint stroke's Path is on a quarter-pixel grid instead (AE 2026,
-        17 drawn strokes of the studio files).
+        A paint stroke's Path is on a 1/16 pixel grid instead (AE 2026, 240
+        points on layers 200, 1920 and 37 pixels wide), a half rounding away
+        from zero (12 exact halves on a 256 x 128 layer).
         """
         if self._paint:
             return [
-                [round(x * 4.0) / 4.0, round(y * 4.0) / 4.0]
-                for x, y in self._absolute(box, points)
+                [_sixteenth(x), _sixteenth(y)] for x, y in self._absolute(box, points)
             ]
         return [
             [_fixed_point(x), _fixed_point(y)] for x, y in self._absolute(box, points)

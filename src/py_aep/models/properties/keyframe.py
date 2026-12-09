@@ -1206,6 +1206,10 @@ class Keyframe:
                 "a roving keyframe's time is derived from the spatial path; "
                 "set roving to False before moving it"
             )
+        if value == self.time:
+            # Its own time leaves the key on its tick, which the mapping back
+            # through protected regions need not land on.
+            return
         prop = self._property
         layer = prop._regions_layer() if prop is not None else None
         if layer is not None:
