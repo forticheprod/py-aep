@@ -4,7 +4,7 @@
 versions for their language, reported for each case: the value at each time,
 or that the expression failed. Only cases py_aep matches are kept, so a
 failure here is a regression. Cases whose result follows the machine (time
-zone, locale, installed fonts) are left out.
+zone, locale, installed fonts, footage files) are left out.
 `scripts/expressions/build_test_truth.py` builds the file.
 """
 
@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,6 +39,10 @@ with gzip.open(_TRUTH, "rt", encoding="utf-8") as _f:
 _SETS = sorted({(case["set"], case["engine"]) for case in _CASES})
 
 _TOL = 1e-9
+# AE's results come from Windows. The maths of other systems differ from them
+# in the last digits, so results are compared within `_TOL` there.
+_EXACT = sys.platform == "win32"
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e[-+]?\d+)?")
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +69,12 @@ def _close(a: object, b: object) -> bool:
         return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return abs(a - b) <= _TOL * max(1.0, abs(b))
+    if isinstance(a, str) and isinstance(b, str):
+        # The numbers a text result prints.
+        if _NUMBER.sub("0", a) != _NUMBER.sub("0", b):
+            return False
+        pairs = zip(_NUMBER.findall(a), _NUMBER.findall(b))
+        return all(_close(float(x), float(y)) for x, y in pairs)
     return a == b
 
 
@@ -97,7 +109,7 @@ def _problem(comps: dict[str, CompItem], case: dict) -> str | None:
                 return f"t={time} {got!r}, AE failed"
             if _same(got, want):
                 continue
-            if case.get("approx") and _close(got, want):
+            if (case.get("approx") or not _EXACT) and _close(got, want):
                 continue
             return f"t={time} {got!r}, AE {want!r}"
     finally:

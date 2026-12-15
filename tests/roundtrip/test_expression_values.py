@@ -19,6 +19,7 @@ from py_aep.models.properties.property import Property
 from py_aep.models.properties.property_group import PropertyGroup
 from py_aep.models.properties.shape import Shape
 from py_aep.models.text.text_document import TextDocument
+from py_aep.svg.fonts import font_version_string
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -183,6 +184,8 @@ _POSITION = ("FZ", "ADBE Transform Group", "ADBE Position")
 _SCALAR = ("FZ", "ADBE Transform Group", "ADBE Rotate Z")
 _TEXT = ("FZT", "ADBE Text Properties", "ADBE Text Document")
 _SOURCE_TEXT = ("FT", "ADBE Text Properties", "ADBE Text Document")
+# The font of layer FT.
+_TEXT_FONT = "MyriadPro-Regular"
 _CAMERA = ("FCAM", "ADBE Transform Group", "ADBE Position")
 _BAD_METHOD = "E:Bad method arguments: "
 _NOT_FOUND = (
@@ -608,6 +611,9 @@ _POSITION_3D = ("FZ3", "ADBE Transform Group", "ADBE Position")
 def test_matches_after_effects(
     comp_f: CompItem, target: tuple, expr: str, js: object, es: object
 ) -> None:
+    if "sourceRectAtTime" in expr and font_version_string(_TEXT_FONT) is None:
+        # The text is measured before the result is refused.
+        pytest.skip(f"{_TEXT_FONT} not installed")
     prop = _prop(comp_f, *target)
     assert _run(prop, expr, _JS) == js
     if es is not None:

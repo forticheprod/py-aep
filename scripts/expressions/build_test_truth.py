@@ -8,7 +8,7 @@ in `SETS`, and writes `tests/data/expression_truth.json.gz`, which
 - The hand-written sets are kept whole, `ae_truth` and `ae_truth_p4` cut to
   three times per case and the fuzz sets to three cases per member.
 - No case whose result follows the machine (time zone, locale, installed
-  fonts).
+  fonts, footage files).
 - Each case is replayed on its own run's project and on the fixture, and
   kept only when both give the same verdict, as random, wiggle and noise
   seed from layer ids, and py_aep matches AE there. A failure in the test is
@@ -33,9 +33,10 @@ REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "samples" / "expressions" / "probe.aep"
 OUT = REPO / "tests" / "data" / "expression_truth.json.gz"
 
-# Results that follow the machine, time zone and locale (Date, Intl) and the
-# installed fonts (a text layer's sourceRectAtTime).
-MACHINE = re.compile(r"Date|toLocale|Intl|sourceRectAtTime")
+# Results that follow the machine, time zone and locale (Date, Intl), the
+# installed fonts (a text layer's sourceRectAtTime) and the footage files on
+# disk (a JSON footage's sourceText).
+MACHINE = re.compile(r"Date|toLocale|Intl|sourceRectAtTime|footage\(.*json.*sourceText")
 PER_MEMBER = 3
 KEY = ("engine", "profile", "expr", "comp", "layer", "path", "times")
 
