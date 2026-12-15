@@ -151,7 +151,11 @@ class NodeEngine:
     def _kill(self) -> None:
         # Waits, so the next evaluation sees it gone and starts another.
         if self.proc is not None:
-            self.proc.kill()
+            try:
+                self.proc.kill()
+            except ProcessLookupError:
+                # Node ended on its own, or the timer's kill came first.
+                pass
             self.proc.wait()
 
     def _start(self) -> None:
