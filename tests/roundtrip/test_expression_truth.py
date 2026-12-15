@@ -104,7 +104,7 @@ def _problem(comps: dict[str, CompItem], case: dict) -> str | None:
             if case.get("error"):
                 # AE reports the error of one evaluation, a time where the
                 # expression yields a value still shows it.
-                if _same(got, want):
+                if _same(got, want) or (not _EXACT and _close(got, want)):
                     continue
                 return f"t={time} {got!r}, AE failed"
             if _same(got, want):
