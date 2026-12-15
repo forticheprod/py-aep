@@ -159,11 +159,10 @@ class TestValueAtTimeSpatial:
 class TestValueAtTimeAPI:
     """Tests for value_at_time API behavior."""
 
-    def test_pre_expression_false_raises(self) -> None:
-        """pre_expression=False raises NotImplementedError."""
+    def test_pre_expression_false_without_expression(self) -> None:
+        """Without an expression, pre_expression=False reads the same value."""
         prop = _get_prop("property_1D_opacity")
-        with pytest.raises(NotImplementedError):
-            prop.value_at_time(0.0, pre_expression=False)
+        assert prop.value_at_time(0.0, pre_expression=False) == prop.value_at_time(0.0)
 
     def test_static_value(self) -> None:
         """Static (non-animated) property returns its value at any time."""

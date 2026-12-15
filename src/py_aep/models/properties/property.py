@@ -506,11 +506,11 @@ class Property(PropertyBase):
     specified, or if the last expression string evaluated without error,
     contains the empty string (`""`).
 
-    Warning:
-        The parser cannot evaluate expressions, so this attribute is
-        always an empty string. After Effects computes expression errors
-        at runtime when it evaluates the expression engine; this
-        information is not stored in the binary `.aep` file.
+    Info:
+        The `.aep` file does not store it. It is set when py_aep evaluates
+        the expression, on a read of [value][Property.value] or
+        [value_at_time][], and holds the error message without the line and
+        layer After Effects puts before it.
     Read-only."""
 
     last_value: Any
@@ -1940,7 +1940,10 @@ class Property(PropertyBase):
         current time. Otherwise, returns the static value. Read / Write.
 
         The current time is the [time][CompItem.time] of the containing
-        composition.
+        composition. Evaluating an expression needs Node 22.13 or later, see
+        [Expressions](../../expressions.md). Without it, or when the
+        expression fails, the value before the expression is returned and a
+        warning logged. A failure also sets [expression_error][].
 
         The type depends on `property_value_type`:
         `list[float]`, `float`, `int`, [Curves][], [Gradient][],
@@ -1964,8 +1967,13 @@ class Property(PropertyBase):
         position.value[0] = 960  # sets X, keeps Y and Z
         position.value[1] += 10
         ```
+
+        An evaluated expression's value is a copy and writes nothing back.
         """
         time = self._comp_time()
+        evaluated = self._evaluated(time)
+        if evaluated is not None:
+            return evaluated
         value = self._pre_expression_value(time)
         if isinstance(value, list):
             bound = _PropertyValueList(value)
@@ -2000,6 +2008,16 @@ class Property(PropertyBase):
     def _pre_expression_value(self, time: float) -> _ValueType:
         """The value at comp `time` before the expression."""
         return cast("_ValueType", self._mask_inert_z(self._stored_value_at(time)))
+
+    def _evaluated(self, time: float) -> _ValueType:
+        """The value at comp `time` with the expression applied, `None` when
+        it is not evaluated."""
+        if not self.expression_enabled:
+            return None
+        # The expression host imports this module.
+        from py_aep import expressions
+
+        return expressions.evaluate(self, time)
 
     def _stored_static_value(self) -> _ValueType:
         """[value][Property.value] before a 2-D layer's Z is reported as 0."""
@@ -3355,18 +3373,12 @@ class Property(PropertyBase):
             time: The composition time in seconds at which to evaluate
                 the property.
             pre_expression: When `True` the value is evaluated before
-                any expression is applied (the only mode supported by
-                the parser).
+                any expression is applied. When `False` the expression is
+                evaluated, as for [value][Property.value].
 
         Raises:
             ValueError: If `time` is NaN.
-            NotImplementedError: If `pre_expression` is `False`,
-                because the parser cannot evaluate expressions.
         """
-        if not pre_expression:
-            raise NotImplementedError(
-                "Expression evaluation is not supported by the parser."
-            )
         if isinstance(time, bool) or not isinstance(time, (int, float)):
             raise TypeError(f"time must be a number, got {type(time).__name__}")
         if isinstance(time, float) and math.isnan(time):
@@ -3374,6 +3386,10 @@ class Property(PropertyBase):
             # NaN is not a number." Infinity IS accepted (it evaluates to the
             # last keyframe's value), so only NaN is rejected here.
             raise ValueError("time must be a number, got NaN")
+        if not pre_expression:
+            evaluated = self._evaluated(time)
+            if evaluated is not None:
+                return evaluated
         return self._pre_expression_value(time)
 
     def _stored_value_at(self, time: float) -> _ValueType:
