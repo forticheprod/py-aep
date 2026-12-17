@@ -35,12 +35,10 @@ Python 3.7 (no wheels), where the resolver reports unsupported.
 
 from __future__ import annotations
 
+import functools
 import math
 import unicodedata
 from typing import TYPE_CHECKING
-
-from fontTools.pens.boundsPen import BoundsPen
-from fontTools.ttLib import TTFont
 
 from ..cos import cos_get, run_spans
 from ..enums import (
@@ -49,12 +47,6 @@ from ..enums import (
     BoxVerticalAlignment,
 )
 from ..svg.fonts import resolve_postscript
-
-hb: Any
-try:
-    import uharfbuzz as hb
-except ImportError:  # pragma: no cover - exercised on Python 3.7 (no uharfbuzz wheels)
-    hb = None
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -90,12 +82,27 @@ class ComposedLines:
 _hb_cache: dict[tuple[str, int], tuple[Any, int]] = {}
 _ascender_cache: dict[tuple[str, int], float] = {}
 
-# The font index is process-lifetime, so an indexed file can vanish
-# (CoreSync eviction, uninstall) before its first shaping; those opens
-# must refuse, not leak OS/HarfBuzz errors into innocuous reads.
-_FONT_OPEN_ERRORS: tuple[type[BaseException], ...] = (OSError,)
-if hb is not None and hasattr(hb, "HarfBuzzError"):
-    _FONT_OPEN_ERRORS = (OSError, hb.HarfBuzzError)
+
+@functools.lru_cache(maxsize=None)
+def _harfbuzz() -> Any:
+    """`uharfbuzz`, imported on first use, or `None` where it has no wheels
+    (Python 3.7)."""
+    try:
+        import uharfbuzz
+    except ImportError:  # pragma: no cover - exercised on Python 3.7
+        return None
+    return uharfbuzz
+
+
+def _font_open_errors() -> tuple[type[BaseException], ...]:
+    """The errors a font open may raise. The font index is process-lifetime,
+    so an indexed file can vanish (CoreSync eviction, uninstall) before its
+    first shaping, and those opens must refuse, not leak OS/HarfBuzz errors
+    into innocuous reads."""
+    hb = _harfbuzz()
+    if hb is not None and hasattr(hb, "HarfBuzzError"):
+        return (OSError, hb.HarfBuzzError)
+    return (OSError,)
 
 
 def _resolve_face(ps_name: str) -> tuple[Path, int]:
@@ -109,10 +116,11 @@ def _hb_font(ps_name: str) -> tuple[Any, int]:
     path, face_index = _resolve_face(ps_name)
     key = (str(path), face_index)
     if key not in _hb_cache:
+        hb = _harfbuzz()
         try:
             blob = hb.Blob.from_file_path(str(path))
             face = hb.Face(blob, face_index)
-        except _FONT_OPEN_ERRORS as exc:
+        except _font_open_errors() as exc:
             raise CompositionUnsupported(
                 f"font file for {ps_name!r} is unreadable: {path}"
             ) from exc
@@ -124,6 +132,9 @@ def _ascender_ratio(ps_name: str) -> float:
     """CoolType's ascent as a fraction of the em: the lowercase 'd'
     glyph height (fixture-matched: Myriad 710/1000 while every table
     ascent says 750), falling back to `hhea` when 'd' is missing."""
+    from fontTools.pens.boundsPen import BoundsPen
+    from fontTools.ttLib import TTFont
+
     path, face_index = _resolve_face(ps_name)
     key = (str(path), face_index)
     if key not in _ascender_cache:
@@ -180,7 +191,7 @@ class _CharStyle:
 
 def _check_envelope(doc: TextDocument, raw: str) -> None:
     """Raise [CompositionUnsupported][] outside the verified envelope."""
-    if hb is None:
+    if _harfbuzz() is None:
         raise CompositionUnsupported(
             "composition requires uharfbuzz, which is unavailable on Python 3.7"
         )
@@ -270,6 +281,7 @@ def _shape_glyphs(text: str, style: _CharStyle) -> tuple[Any, float]:
         # e.g. eszett -> "SS": clusters no longer map 1:1 onto the
         # source characters, so per-character advances are undefined.
         raise CompositionUnsupported("case mapping changes the text length")
+    hb = _harfbuzz()
     buf = hb.Buffer()
     buf.add_str(shaped_text)
     buf.guess_segment_properties()

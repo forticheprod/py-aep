@@ -1347,8 +1347,9 @@ class Project:
 
     def _import_svg_cropped(self, file: Path) -> CompItem:
         """Import an SVG as a cropped comp (one shape layer of its art)."""
-        from ..svg import UnsupportedSVGError, read_svg
+        from ..svg import UnsupportedSVGError
         from ..svg.build import build_shape_layer_contents
+        from ..svg.reader import read_svg
 
         doc = read_svg(file)
         # AE truncates the canvas to whole pixels (2434.9 -> 2434).
