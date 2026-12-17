@@ -70,7 +70,7 @@ class TestSvgImportBasics:
         # Vertices are stored centred on their bbox, with the offset in the
         # group's Vector Position (matching AE), so reconstruct the absolute
         # vertex before comparing.
-        from py_aep.svg import read_svg
+        from py_aep.svg.reader import read_svg
 
         doc = read_svg(ASSETS / "svg.svg")
         _app, comp = _import("svg")

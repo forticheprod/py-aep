@@ -8,6 +8,7 @@ __pycache__/
 
 # Distribution / packaging
 .Python
+src/py_aep/_version.py
 build/
 develop-eggs/
 dist/

@@ -13,8 +13,9 @@ import pytest
 
 from py_aep import ImportAsType, ImportOptions, new
 from py_aep.models.items.composition import CompItem
-from py_aep.svg import GradientPaint, SolidPaint, UnsupportedSVGError, read_svg
+from py_aep.svg import GradientPaint, SolidPaint, UnsupportedSVGError
 from py_aep.svg.colors import parse_color
+from py_aep.svg.reader import read_svg
 from py_aep.svg.transform import IDENTITY, parse_transform
 
 NS = 'xmlns="http://www.w3.org/2000/svg"'
