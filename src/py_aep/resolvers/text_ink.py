@@ -39,9 +39,6 @@ from __future__ import annotations
 import unicodedata
 from typing import TYPE_CHECKING
 
-from fontTools.pens.boundsPen import BoundsPen, ControlBoundsPen
-from fontTools.ttLib import TTFont
-
 from ..binary.bin_utils import to_f4_down, to_f4_or_inf
 from ..cos import cos_get, run_spans
 from ..enums import BoxAutoFitPolicy, LineOrientation, ParagraphJustification
@@ -57,6 +54,8 @@ from . import text_composition as tc
 from .shape_bounds import BoxAccumulator
 
 if TYPE_CHECKING:
+    from fontTools.ttLib import TTFont
+
     from ..models.text.text_document import TextDocument
 
     # A glyph's outline bounds in font units, `None` for an empty glyph.
@@ -70,6 +69,8 @@ _glyph_cache: dict[tuple[str, int], tuple[TTFont, bool, _GlyphBounds]] = {}
 def _font_outlines(ps_name: str) -> tuple[TTFont, bool, _GlyphBounds]:
     """`(font, is_cff, outline bounds by glyph name)` for a PostScript name,
     cached; the bounds fill in as glyphs are measured."""
+    from fontTools.ttLib import TTFont
+
     path, face_index = tc._resolve_face(ps_name)
     key = (str(path), face_index)
     if key not in _glyph_cache:
@@ -88,6 +89,8 @@ def _ink_bounds(
 ) -> tuple[float, float, float, float] | None:
     """A glyph's outline bounds in pixels about its origin, y up, `None`
     for a glyph without an outline."""
+    from fontTools.pens.boundsPen import BoundsPen, ControlBoundsPen
+
     font, is_cff, glyph_bounds = _font_outlines(ps_name)
     order = font.getGlyphOrder()
     if not 0 <= glyph < len(order):

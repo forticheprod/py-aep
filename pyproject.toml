@@ -33,7 +33,6 @@ dependencies = [
     # OpenType shaping; without it (e.g. Python 3.7, which has no wheels)
     # the resolver reports unsupported.
     "uharfbuzz>=0.39; python_version >= '3.8'",
-    "importlib_metadata; python_version < '3.8'",
     "typing_extensions>=3.7; python_version < '3.8'",
 ]
 
@@ -72,6 +71,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.version]
 source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/py_aep/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/py_aep"]

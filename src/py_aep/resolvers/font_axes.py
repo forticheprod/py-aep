@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from fontTools.ttLib import TTFont
-
 if TYPE_CHECKING:
     import os
     from typing import Union
@@ -40,6 +38,8 @@ def read_design_axes(
     Raises:
         ValueError: If the font has no `fvar` table (not a variable font).
     """
+    from fontTools.ttLib import TTFont
+
     font = TTFont(str(font_file), fontNumber=font_number, lazy=True)
     try:
         if "fvar" not in font:

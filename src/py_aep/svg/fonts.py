@@ -14,10 +14,10 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from fontTools.ttLib import TTCollection, TTFont
-
 if TYPE_CHECKING:
     from typing import Any, Iterator
+
+    from fontTools.ttLib import TTFont
 
 _FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
 
@@ -138,6 +138,8 @@ def _iter_faces(path: Path) -> Iterator[tuple[int, TTFont]]:
 
     Corrupt/unsupported files yield nothing rather than fail discovery.
     """
+    from fontTools.ttLib import TTCollection, TTFont
+
     try:
         if path.suffix.lower() == ".ttc":
             fonts = list(TTCollection(str(path), lazy=True).fonts)

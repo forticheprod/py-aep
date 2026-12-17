@@ -11,10 +11,10 @@ from py_aep.svg import (
     SolidPaint,
     SvgDocument,
     UnsupportedSVGError,
-    read_svg,
 )
 from py_aep.svg.colors import parse_color
 from py_aep.svg.path_data import parse_path
+from py_aep.svg.reader import read_svg
 from py_aep.svg.shapes import cubics_to_subpath, element_subpaths
 from py_aep.svg.style import parse_css, resolve_properties
 from py_aep.svg.transform import IDENTITY, parse_transform

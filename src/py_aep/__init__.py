@@ -5,11 +5,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-try:
-    import importlib.metadata as importlib_metadata
-except ImportError:
-    import importlib_metadata  # ty: ignore[import-not-found]  # Python 3.7
-
 from .enums import (
     AlphaMode,
     AudioBitDepth,
@@ -164,9 +159,12 @@ from .parsers.comp_presets import CompPreset
 from .resolvers.source_layers import list_layers
 
 try:
-    __version__ = importlib_metadata.version("py_aep")
-except importlib_metadata.PackageNotFoundError:
+    # Written by hatch-vcs when the package is built or installed.
+    from ._version import __version__
+except ImportError:
+    # A source tree used without an install, as the Python 3.7 CI job does.
     __version__ = "0.0.0"
+
 
 __all__ = [
     "__version__",

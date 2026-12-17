@@ -20,38 +20,42 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator, NamedTuple
 
-import yaml
-
 from .envelope import _compact, build_ocio_envelope
 from .murmur3 import ae_guid
 
 
-class _OcioLoader(yaml.SafeLoader):
-    """A YAML loader that ignores OCIO's custom tags."""
+@lru_cache(maxsize=None)
+def _yaml() -> tuple[Any, type]:
+    """`yaml` and a loader that ignores OCIO's custom tags, built on first
+    use so `yaml` stays off the import path."""
+    import yaml
 
+    class _OcioLoader(yaml.SafeLoader):
+        """A YAML loader that ignores OCIO's custom tags."""
 
-def _ignore_tag(loader: yaml.Loader, suffix: str, node: yaml.Node) -> Any:
-    # OCIO writes tags as `!<ColorSpace>` etc.; these resolve to BARE tags
-    # (`ColorSpace`, `View`, `Rule`, ...), so an empty-prefix multi-constructor
-    # is required (a `"!"`-prefix one would not match). Return the underlying
-    # value, discarding the tag.
-    if isinstance(node, yaml.MappingNode):
-        return loader.construct_mapping(node)
-    if isinstance(node, yaml.SequenceNode):
-        return loader.construct_sequence(node)
-    if isinstance(node, yaml.ScalarNode):
-        return loader.construct_scalar(node)
-    return None
+    def _ignore_tag(loader: yaml.Loader, suffix: str, node: yaml.Node) -> Any:
+        # OCIO writes tags as `!<ColorSpace>` etc.; these resolve to BARE tags
+        # (`ColorSpace`, `View`, `Rule`, ...), so an empty-prefix multi-constructor
+        # is required (a `"!"`-prefix one would not match). Return the underlying
+        # value, discarding the tag.
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node)
+        if isinstance(node, yaml.ScalarNode):
+            return loader.construct_scalar(node)
+        return None
 
-
-_OcioLoader.add_multi_constructor("", _ignore_tag)
+    _OcioLoader.add_multi_constructor("", _ignore_tag)
+    return yaml, _OcioLoader
 
 
 @lru_cache(maxsize=8)
 def _load_config_cached(config_path: Path, _stamp: tuple[int, int]) -> dict | None:
+    yaml, loader = _yaml()
     try:
         with config_path.open(encoding="utf-8") as f:
-            doc = yaml.load(f, Loader=_OcioLoader)
+            doc = yaml.load(f, Loader=loader)
     except (OSError, yaml.YAMLError):
         return None
     return doc if isinstance(doc, dict) else None

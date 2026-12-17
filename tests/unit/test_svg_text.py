@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 import py_aep.svg.reader as reader_mod
-from py_aep.svg import read_svg
 from py_aep.svg.path_data import parse_path
+from py_aep.svg.reader import read_svg
 from py_aep.svg.text import TextRun, _glyphs, outline_runs, outline_text_path
 from py_aep.svg.transform import IDENTITY
 
