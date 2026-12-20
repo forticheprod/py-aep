@@ -45,7 +45,7 @@ from py_aep.resolvers.transform import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from ..models.properties.keyframe import Keyframe
     from ..models.properties.keyframe_ease import KeyframeEase
@@ -1781,6 +1781,22 @@ def _interpolate_numeric(
     return cast("list[float] | float", prop._resolve_value(value))
 
 
+def first_key_at_or_after(
+    keyframes: list[Keyframe], value: float, time_of: Callable[[Keyframe], float]
+) -> int:
+    """Index of the first of the time-ordered `keyframes` whose `time_of` is
+    at least `value`, by binary search. `len(keyframes)` when there is none."""
+    low = 0
+    high = len(keyframes)
+    while low < high:
+        middle = (low + high) // 2
+        if time_of(keyframes[middle]) < value:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
 def interpolate_keyframes(
     time: float,
     keyframes: list[Keyframe],
@@ -1829,11 +1845,7 @@ def interpolate_keyframes(
         return cast("list[float] | float | None", keyframes[-1]._stored_value)
 
     # Find the segment
-    right_idx = 0
-    for i in range(1, n):
-        if keyframes[i]._layer_time >= time:
-            right_idx = i
-            break
+    right_idx = first_key_at_or_after(keyframes, time, lambda kf: kf._layer_time)
 
     left_idx = right_idx - 1
     kf_left = keyframes[left_idx]

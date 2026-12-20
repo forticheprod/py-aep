@@ -23,6 +23,7 @@ from py_aep.resolvers.interpolation import (
     ArcMetric,
     _tangents_are_zero,
     color_distance,
+    first_key_at_or_after,
     interpolate_keyframes,
     motion_path_direction,
     motion_path_length,
@@ -3098,8 +3099,10 @@ class Property(PropertyBase):
         # AE measures in the layer's ticks, a tie going to the earlier key
         # (AE 2026, a -150 % layer and layers with protected regions).
         units = self._keyframe_units_at(time)
+        index = first_key_at_or_after(self.keyframes, units, lambda kf: kf.time_units)
+        # The nearest key is one of the two either side of `units`.
         return min(
-            range(len(self.keyframes)),
+            range(max(index - 1, 0), min(index + 1, len(self.keyframes))),
             key=lambda i: abs(self.keyframes[i].time_units - units),
         )
 
@@ -3740,13 +3743,10 @@ class Property(PropertyBase):
         point. Keyed on raw units rather than frame indices so two
         sub-frame keyframes inside one frame stay distinct.
         """
-        for i, kf in enumerate(self.keyframes):
-            units = kf.time_units
-            if units == time_units:
-                return i, True
-            if units > time_units:
-                return i, False
-        return len(self.keyframes), False
+        keyframes = self.keyframes
+        index = first_key_at_or_after(keyframes, time_units, lambda kf: kf.time_units)
+        exists = index < len(keyframes) and keyframes[index].time_units == time_units
+        return index, exists
 
     def _keyframe_units_at(self, time: float) -> int:
         """Layer-relative keyframe units for a composition `time` in seconds.
