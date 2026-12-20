@@ -3864,12 +3864,14 @@ class Property(PropertyBase):
             _ldat_item=ldat_item,
             _frame_rate=frame_rate,
         )
-        kf._bind_property(self)
         # Before any mutation: `time` can be far enough out that its tick
         # count overflows the 32-bit field, and animating first left the
         # property marked animated with no keyframes and its static value
         # gone (issue #228). `_add_parallel_key` orders itself the same way.
+        # Timed before it is bound. A bound key's time write re-sorts
+        # `keyframes`, which this key is not in yet.
         kf._set_time_units(self._keyframe_units_at(time))
+        kf._bind_property(self)
 
         idx, exists = self._keyframe_insert_index(kf.time_units)
         if exists:
@@ -4436,8 +4438,9 @@ class Property(PropertyBase):
 
         ldat_item = build_parallel_ldat_item(self._keyframe_item_type())
         kf = Keyframe(_ldat_item=ldat_item, _frame_rate=frame_rate)
-        kf._bind_property(self)
+        # Timed before it is bound, as in `_add_key`.
         kf._set_time_units(self._keyframe_units_at(time))
+        kf._bind_property(self)
         idx, exists = self._keyframe_insert_index(kf.time_units)
         if exists:
             return idx
@@ -4574,8 +4577,9 @@ class Property(PropertyBase):
         value_chunk = kind.build_value_chunk(self, new_value)
 
         kf = Keyframe(_ldat_item=ldat_item, _frame_rate=frame_rate)
-        kf._bind_property(self)
+        # Timed before it is bound, as in `_add_key`.
         kf._set_time_units(units)
+        kf._bind_property(self)
         idx, exists = self._keyframe_insert_index(kf.time_units)
         if exists:
             return idx
