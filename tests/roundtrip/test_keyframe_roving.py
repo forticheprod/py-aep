@@ -335,3 +335,16 @@ class TestRoundtripRovingEarlyOut:
         before = _times(prop)
         prop.keyframes[0].value = [-400.0, 150.0, 0.0]
         assert _times(prop) != before
+
+    def test_a_key_set_roving_after_the_early_out_retimes(self) -> None:
+        prop = _position("keyframe_roving.aep")
+        expected = _times(prop)
+        # With no roving key left, the property stops looking for one.
+        for kf in prop.keyframes:
+            if kf.roving:
+                kf.roving = False
+        for index in (1, 2):
+            prop.keyframes[index]._ldat_item.time_units = 1234 * index
+        prop.keyframes[1].roving = True
+        prop.keyframes[2].roving = True
+        assert _times(prop) == expected

@@ -160,7 +160,7 @@ class Keyframe:
         "_ldat_item",
         "roving",
         validate=_validate_roving,
-        post_set="_retime_roving_runs",
+        post_set="_on_roving_set",
     )
     """
     `True` if the keyframe is roving. The first and last keyframe in
@@ -225,6 +225,11 @@ class Keyframe:
 
     def _on_interpolation_type_set(self) -> None:
         self._settle_temporal_continuous()
+        self._retime_roving_runs()
+
+    def _on_roving_set(self) -> None:
+        if self._property is not None:
+            self._property.__dict__.pop("_no_roving_keys", None)
         self._retime_roving_runs()
 
     def _retime_roving_runs(self) -> None:

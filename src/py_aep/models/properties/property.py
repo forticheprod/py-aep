@@ -1124,7 +1124,11 @@ class Property(PropertyBase):
         # with no roving keyframes must not pay for a full pass. The flag is
         # read off the chunk rather than through the `roving` descriptor:
         # that hop was four fifths of the cost.
+        if self.__dict__.get("_no_roving_keys"):
+            return
         if not any(kf._ldat_item.roving for kf in keyframes):
+            # Only `Keyframe.roving` makes a key rove, and it drops this.
+            self.__dict__["_no_roving_keys"] = True
             return
         targets = roving_keyframe_times(keyframes, self._arc_metric)
         if not targets:
